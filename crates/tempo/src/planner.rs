@@ -337,9 +337,10 @@ pub fn uniformly_dilate_candidate(
             })
         })
         .collect::<Result<Vec<_>, crate::ScalarError>>()?;
-    Ok(Trajectory::new(
+    Ok(Trajectory::new_with_heading_laws(
         candidate.path().clone(),
         candidate.heading().clone(),
+        candidate.heading_laws().to_vec(),
         candidate.tick_scale().clone(),
         phases,
     ))
@@ -403,9 +404,10 @@ pub fn dilate_rest_phase_block(
             })
         })
         .collect::<Result<Vec<_>, crate::ScalarError>>()?;
-    Ok(Trajectory::new(
+    Ok(Trajectory::new_with_heading_laws(
         source.path().clone(),
         source.heading().clone(),
+        source.heading_laws().to_vec(),
         source.tick_scale().clone(),
         phases,
     ))
@@ -416,6 +418,8 @@ fn state_at_rest(state: &crate::StateAt) -> bool {
         && state.velocity_y.is_zero()
         && state.acceleration_x.is_zero()
         && state.acceleration_y.is_zero()
+        && state.angular_velocity.is_zero()
+        && state.angular_acceleration.is_zero()
 }
 
 type ExactVector2 = (Rational, Rational);

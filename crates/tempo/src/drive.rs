@@ -15,6 +15,11 @@ pub struct DifferentialDrive {
 impl DifferentialDrive {
     /// Creates differential-drive geometry with strictly positive dimensions.
     ///
+    /// # Arguments
+    ///
+    /// * `track_width` - Positive distance between wheel contact centers.
+    /// * `wheel_radius` - Positive wheel radius.
+    ///
     /// # Errors
     ///
     /// Returns [`TrajectoryError::NonPositiveDriveGeometry`] when either

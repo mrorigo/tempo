@@ -80,6 +80,8 @@ pub enum ExportOutcome {
 /// Export failure reason.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExportFailure {
+    /// The exporter supports only a constant rational heading per trajectory.
+    UnsupportedHeadingLaw,
     /// No rational chart grid point met the requested angle error.
     AngularTolerance,
     /// Position tolerance remained unresolved at the depth limit.
@@ -106,6 +108,8 @@ pub enum ExportCheckOutcome {
 pub enum ExportCheckFailure {
     /// Approximation is bound to a different source trajectory.
     SourceMismatch,
+    /// The checker does not support a variable source heading.
+    UnsupportedHeadingLaw,
     /// Piece times do not cover the source domain contiguously.
     TimeCoverage,
     /// Piece endpoint position or rotation is discontinuous.
@@ -167,6 +171,11 @@ fn check_export_inner(
     limits: NumericLimits,
     budget: &mut WorkBudget,
 ) -> Result<(), CheckError> {
+    if !source.has_constant_heading() {
+        return Err(CheckError::Rejected(
+            ExportCheckFailure::UnsupportedHeadingLaw,
+        ));
+    }
     if approximation.source != *source {
         return Err(CheckError::Rejected(ExportCheckFailure::SourceMismatch));
     }
@@ -417,6 +426,11 @@ fn export_inner(
     limits: NumericLimits,
     budget: &mut WorkBudget,
 ) -> Result<PoseApproximation, ExportError> {
+    if !source.has_constant_heading() {
+        return Err(ExportError::Uncertified(
+            ExportFailure::UnsupportedHeadingLaw,
+        ));
+    }
     if config.max_pieces == 0 || config.chart_resolution == 0 {
         return Err(ExportError::Uncertified(ExportFailure::PieceLimit));
     }

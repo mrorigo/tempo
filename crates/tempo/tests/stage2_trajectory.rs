@@ -1,9 +1,10 @@
 use num_bigint::BigInt;
 use tempo::{
     AxisLimits, AxisQuantity, BoundaryConditions, BoundaryState, CoordinateAxis, DerivativeTriplet,
-    DifferentialDrive, Direction2, MotionLimits, NumericLimits, Path, Point2, Rational, Segment,
-    SignedLimit, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyFailure,
-    VerifyOutcome, WorkBudget, verify_trajectory, verify_trajectory_with_axis_limits,
+    DifferentialDrive, Direction2, ExportConfig, ExportFailure, ExportOutcome, HeadingLaw,
+    MotionLimits, NumericLimits, Path, Point2, Rational, Segment, SignedLimit, TickScale,
+    Trajectory, TranslationPhase, VerificationConfig, VerifyFailure, VerifyOutcome, WorkBudget,
+    export_trajectory, verify_trajectory, verify_trajectory_with_axis_limits,
 };
 
 fn limits() -> NumericLimits {
@@ -236,4 +237,119 @@ fn differential_drive_wheel_rates_match_forward_reverse_and_spin_references() {
     assert_eq!(spin_wheels.right.value, q(10, 1));
     assert_eq!(spin_wheels.left.derivative, q(-5, 1));
     assert_eq!(spin_wheels.right.second_derivative, q(15, 1));
+}
+
+#[test]
+fn affine_heading_samples_and_continuously_verifies_angular_limits() {
+    let heading_start = Direction2::new(q(1, 1), q(0, 1)).expect("start heading");
+    let heading_end = Direction2::new(q(0, 1), q(1, 1)).expect("end heading");
+    let candidate = Trajectory::new_with_heading_laws(
+        path(10),
+        heading_start,
+        vec![HeadingLaw {
+            start: Direction2::new(q(1, 1), q(0, 1)).expect("start heading law"),
+            end: heading_end,
+        }],
+        TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
+        vec![TranslationPhase {
+            segment: 0,
+            progress: smoothstep(),
+            duration_ticks: q(10, 1),
+        }],
+    );
+    let midpoint = candidate
+        .sample(&q(5, 1), limits())
+        .expect("midpoint state");
+    assert_eq!(midpoint.heading.x, q(1, 2));
+    assert_eq!(midpoint.heading.y, q(1, 2));
+    assert_eq!(midpoint.angular_velocity, q(3, 8));
+    assert_eq!(midpoint.angular_acceleration, q(0, 1));
+    assert_eq!(midpoint.angular_jerk, q(-1059, 6400));
+    let quarter = candidate.sample(&q(5, 2), limits()).expect("quarter state");
+    assert!(!quarter.angular_acceleration.is_zero());
+
+    let mut limits_ok = motion_limits(2, 1, 1);
+    limits_ok.angular_speed = q(1, 2);
+    limits_ok.angular_acceleration = q(20, 1);
+    limits_ok.angular_jerk = q(100, 1);
+    let mut budget = WorkBudget::new(0, 200_000, 0, 0);
+    let verified = verify_trajectory(
+        &candidate,
+        &limits_ok,
+        VerificationConfig { max_depth: 24 },
+        limits(),
+        &mut budget,
+    );
+    let certified = match verified {
+        VerifyOutcome::Certified { trajectory, .. } => trajectory,
+        other => panic!("expected a certified affine-heading profile, got {other:?}"),
+    };
+    let export = export_trajectory(
+        &certified,
+        &ExportConfig {
+            max_position_error: q(1, 100),
+            max_angle_error: q(1, 100),
+            max_pieces: 64,
+            chart_resolution: 64,
+            max_depth: 12,
+        },
+        limits(),
+        &mut WorkBudget::new(0, 100_000, 0, 0),
+    );
+    assert!(matches!(
+        export,
+        ExportOutcome::Uncertified(ExportFailure::UnsupportedHeadingLaw)
+    ));
+
+    limits_ok.angular_speed = q(1, 4);
+    let mut budget = WorkBudget::new(0, 200_000, 0, 0);
+    let rejected = verify_trajectory(
+        &candidate,
+        &limits_ok,
+        VerificationConfig { max_depth: 24 },
+        limits(),
+        &mut budget,
+    );
+    assert!(matches!(
+        rejected,
+        VerifyOutcome::Rejected {
+            reason: VerifyFailure::LimitViolation {
+                quantity: tempo::KinematicQuantity::AngularSpeed,
+                at,
+                ..
+            }
+        } if at == q(1, 2)
+    ));
+}
+
+#[test]
+fn heading_law_that_crosses_zero_is_rejected() {
+    let candidate = Trajectory::new_with_heading_laws(
+        path(10),
+        Direction2::new(q(1, 1), q(0, 1)).expect("reference heading"),
+        vec![HeadingLaw {
+            start: Direction2::new(q(1, 1), q(0, 1)).expect("start heading"),
+            end: Direction2::new(q(-1, 1), q(0, 1)).expect("opposite end heading"),
+        }],
+        TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
+        vec![TranslationPhase {
+            segment: 0,
+            progress: smoothstep(),
+            duration_ticks: q(10, 1),
+        }],
+    );
+    let mut budget = WorkBudget::new(0, 100_000, 0, 0);
+    let result = verify_trajectory(
+        &candidate,
+        &motion_limits(2, 1, 1),
+        VerificationConfig { max_depth: 20 },
+        limits(),
+        &mut budget,
+    );
+    assert!(matches!(
+        result,
+        VerifyOutcome::Rejected {
+            reason: VerifyFailure::Structural(tempo::TrajectoryError::InvalidHeadingLaw)
+        }
+    ));
 }

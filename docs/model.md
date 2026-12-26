@@ -11,9 +11,11 @@ operations and preserve their original curve.
 
 A `Trajectory` contains one `TranslationPhase` for each source segment in the
 same order. Each phase has a degree-at-most-five Bernstein progress polynomial,
-a positive rational tick duration, and shares one constant rational heading
-direction. `sample_with_side` evaluates position and linear derivatives exactly
-and selects the requested one-sided jerk at internal phase boundaries.
+a positive rational tick duration, and one affine rational direction-vector
+heading law. The older `Trajectory::new` constructor supplies a constant law;
+`Trajectory::new_with_heading_laws` accepts one law per phase. `sample_with_side`
+evaluates position and linear/angular derivatives exactly and selects the
+requested one-sided jerk at internal phase boundaries.
 
 ## Verification
 
@@ -21,10 +23,15 @@ and selects the requested one-sided jerk at internal phase boundaries.
 regularity, rest at the complete trajectory endpoints, and position/velocity/
 acceleration continuity at joins. It then proves continuous linear speed,
 acceleration, and jerk magnitude limits using squared polynomial Bernstein
-hulls and bounded exact subdivision. Rational-time witnesses can reject a
-candidate; incomplete proof work returns `Undetermined`.
+hulls and bounded exact subdivision. Angular speed, acceleration, and jerk for
+affine heading laws are verified as rational functions by proving their exact
+polynomial inequalities over the full phase interval. Rational-time witnesses
+can reject a candidate; incomplete proof work returns `Undetermined`.
 
-The current verifier accepts only constant-heading holonomic translation.
-Angular quantities are zero in that subset. Differential drive, variable
-heading, spin/hold phases, wheel limits, axis/signed limits, and static
-curvature constraints remain unimplemented.
+The current verifier accepts holonomic translation with constant or affine
+heading laws whose direction interpolation never crosses zero. Differential
+drive trajectory profiles, spin/hold phases, continuous wheel limits, and
+static curvature constraints remain unimplemented. The separate exact
+`DifferentialDrive::wheel_kinematics` mapping is not a trajectory verifier.
+The CLI request schema still exposes constant heading only, and export supports
+constant heading only.

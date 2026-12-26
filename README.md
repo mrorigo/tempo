@@ -1,8 +1,8 @@
 # Tempo
 
 Tempo is a deterministic Rust library for exact planar path geometry,
-time-polynomial motion, continuous translational kinematic checks, and
-conservative cubic/chart interchange. It preserves path geometry and separates
+time-polynomial motion, continuous translational and angular kinematic checks,
+and conservative cubic/chart interchange. It preserves path geometry and separates
 mathematical kinematic guarantees from collision checking, physical
 reachability, and execution authority. The implementation is an incomplete
 subset of the normative draft; see [docs/PLAN.md](docs/PLAN.md) for current

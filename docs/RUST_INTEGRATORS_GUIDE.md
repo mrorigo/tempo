@@ -11,12 +11,13 @@ to construct an `EdgeTemplate`. The export checker is available as
 same-time approximation properties only; it does not establish collision
 freedom or authorize execution.
 
-Current supported motion is constant-heading holonomic translation. Do not
-model differential-drive, steering, actuator, or physical braking behavior as
-if the current verifier checked it. `DifferentialDrive::wheel_kinematics`
-provides the exact axle-to-wheel derivative map, but the trajectory verifier
-does not yet certify differential-drive profiles or wheel limits. The `tempo`
-CLI provides version 1 JSON
+The core verifier supports holonomic translation with constant or affine
+rational heading laws. The CLI request schema and exporter currently support
+constant heading only. Do not model differential-drive, steering, actuator,
+or physical braking behavior as if the current verifier checked it.
+`DifferentialDrive::wheel_kinematics` provides the exact axle-to-wheel
+derivative map, but the trajectory verifier does not yet certify
+differential-drive profiles or wheel limits. The `tempo` CLI provides version 1 JSON
 commands for validation, length bounds, parameterization, planned stops,
 verification, sampling, and export. Its DTO is intentionally limited and does
 not represent the complete interchange schema in the specification. See the

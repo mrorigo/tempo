@@ -160,6 +160,29 @@ pub struct TranslationPhase {
     pub duration_ticks: Rational,
 }
 
+/// Affine rational direction-vector heading over one translation phase.
+///
+/// The vector is interpolated from `start` to `end` using the phase progress
+/// polynomial and normalized only when interpreted as an orientation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeadingLaw {
+    /// Nonzero rational direction at progress zero.
+    pub start: Direction2,
+    /// Nonzero rational direction at progress one.
+    pub end: Direction2,
+}
+
+impl HeadingLaw {
+    /// Creates a constant direction law.
+    #[must_use]
+    pub fn constant(direction: Direction2) -> Self {
+        Self {
+            start: direction.clone(),
+            end: direction,
+        }
+    }
+}
+
 /// Selects the one-sided jerk value at a phase boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoundarySide {
@@ -176,6 +199,7 @@ pub struct Trajectory {
     heading: Direction2,
     tick_scale: TickScale,
     phases: Vec<TranslationPhase>,
+    heading_laws: Vec<HeadingLaw>,
 }
 
 impl Trajectory {
@@ -190,11 +214,39 @@ impl Trajectory {
         tick_scale: TickScale,
         phases: Vec<TranslationPhase>,
     ) -> Self {
+        let heading_laws = alloc::vec![HeadingLaw::constant(heading.clone()); phases.len()];
+        Self::new_with_heading_laws(path, heading, heading_laws, tick_scale, phases)
+    }
+
+    /// Creates a candidate with one affine heading law for each phase.
+    ///
+    /// A law interpolates its rational direction vectors using that phase's
+    /// progress. The verifier rejects an interpolation that crosses the zero
+    /// vector. The law count must equal the translation phase count for a
+    /// candidate to be certifiable.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Original ordered path geometry.
+    /// * `heading` - Reference direction retained for compatibility and export
+    ///   identity checks.
+    /// * `heading_laws` - One affine direction law per phase.
+    /// * `tick_scale` - Exact physical duration represented by one tick.
+    /// * `phases` - Ordered progress laws and durations.
+    #[must_use]
+    pub fn new_with_heading_laws(
+        path: Path,
+        heading: Direction2,
+        heading_laws: Vec<HeadingLaw>,
+        tick_scale: TickScale,
+        phases: Vec<TranslationPhase>,
+    ) -> Self {
         Self {
             path,
             heading,
             tick_scale,
             phases,
+            heading_laws,
         }
     }
 
@@ -204,7 +256,10 @@ impl Trajectory {
         &self.path
     }
 
-    /// Returns the constant rational heading direction.
+    /// Returns the reference rational heading direction.
+    ///
+    /// For phase-specific orientation, inspect [`Trajectory::heading_laws`]
+    /// or use [`Trajectory::sample`] to obtain the instantaneous direction.
     #[must_use]
     pub const fn heading(&self) -> &Direction2 {
         &self.heading
@@ -220,6 +275,20 @@ impl Trajectory {
     #[must_use]
     pub fn phases(&self) -> &[TranslationPhase] {
         &self.phases
+    }
+
+    /// Returns the affine heading laws in phase order.
+    #[must_use]
+    pub fn heading_laws(&self) -> &[HeadingLaw] {
+        &self.heading_laws
+    }
+
+    /// Returns whether every phase uses the stored constant reference heading.
+    #[must_use]
+    pub fn has_constant_heading(&self) -> bool {
+        self.heading_laws
+            .iter()
+            .all(|law| law.start == self.heading && law.end == self.heading)
     }
 
     /// Returns the exact total duration in ticks.
@@ -293,8 +362,12 @@ impl Trajectory {
         }
         let local = at_ticks.checked_sub(&start, limits)?;
         let x = local.checked_div(&phase.duration_ticks, limits)?;
-        let polynomials = phase_polynomials(&self.path, phase, &self.tick_scale, limits)?;
-        let angular_zero = Rational::zero(limits)?;
+        let heading_law = self
+            .heading_laws
+            .get(phase_index)
+            .ok_or(TrajectoryError::InvalidHeadingLaw)?;
+        let polynomials =
+            phase_polynomials(&self.path, phase, heading_law, &self.tick_scale, limits)?;
         Ok(StateAt {
             at_ticks: at_ticks.clone(),
             phase_index,
@@ -310,10 +383,13 @@ impl Trajectory {
             acceleration_y: polynomials.acceleration_y.evaluate(&x, limits)?,
             jerk_x: polynomials.jerk_x.evaluate(&x, limits)?,
             jerk_y: polynomials.jerk_y.evaluate(&x, limits)?,
-            angular_velocity: angular_zero.clone(),
-            angular_acceleration: angular_zero.clone(),
-            angular_jerk: angular_zero,
-            heading: self.heading.clone(),
+            angular_velocity: polynomials.angular.velocity_at(&x, limits)?,
+            angular_acceleration: polynomials.angular.acceleration_at(&x, limits)?,
+            angular_jerk: polynomials.angular.jerk_at(&x, limits)?,
+            heading: Direction2::new(
+                polynomials.heading_x.evaluate(&x, limits)?,
+                polynomials.heading_y.evaluate(&x, limits)?,
+            )?,
         })
     }
 }
@@ -343,13 +419,13 @@ pub struct StateAt {
     pub jerk_x: Rational,
     /// y jerk in length units per second cubed.
     pub jerk_y: Rational,
-    /// Angular velocity, exactly zero for the supported constant-heading model.
+    /// Angular velocity in radians per second.
     pub angular_velocity: Rational,
-    /// Angular acceleration, exactly zero for the supported constant-heading model.
+    /// Angular acceleration in radians per second squared.
     pub angular_acceleration: Rational,
-    /// Angular jerk, exactly zero for the supported constant-heading model.
+    /// Angular jerk in radians per second cubed.
     pub angular_jerk: Rational,
-    /// Constant rational heading direction.
+    /// Nonzero rational direction vector at the requested time.
     pub heading: Direction2,
 }
 
@@ -521,6 +597,12 @@ pub enum KinematicQuantity {
     LinearAcceleration,
     /// Translational jerk magnitude.
     LinearJerk,
+    /// Angular speed magnitude.
+    AngularSpeed,
+    /// Angular acceleration magnitude.
+    AngularAcceleration,
+    /// Angular jerk magnitude.
+    AngularJerk,
 }
 
 /// Reasons a proof could not be completed.
@@ -541,6 +623,8 @@ pub enum UnknownReason {
 pub enum TrajectoryError {
     /// Heading direction is `(0, 0)`.
     ZeroDirection,
+    /// Heading interpolation crosses the zero direction or is missing.
+    InvalidHeadingLaw,
     /// A mandatory positive magnitude limit is zero or negative.
     NonPositiveLimit,
     /// Differential-drive track width or wheel radius is zero or negative.
@@ -677,16 +761,26 @@ pub fn verify_trajectory_with_axis_limits(
         return verified;
     };
     for (phase_index, phase) in candidate.phases.iter().enumerate() {
-        let polynomials =
-            match phase_polynomials(&candidate.path, phase, &candidate.tick_scale, limits) {
-                Ok(value) => value,
-                Err(_) => {
-                    return VerifyOutcome::Undetermined {
-                        reason: UnknownReason::NumericLimit,
-                        work: budget.usage(),
-                    };
-                }
+        let Some(heading_law) = candidate.heading_laws.get(phase_index) else {
+            return VerifyOutcome::Rejected {
+                reason: VerifyFailure::Structural(TrajectoryError::InvalidHeadingLaw),
             };
+        };
+        let polynomials = match phase_polynomials(
+            &candidate.path,
+            phase,
+            heading_law,
+            &candidate.tick_scale,
+            limits,
+        ) {
+            Ok(value) => value,
+            Err(_) => {
+                return VerifyOutcome::Undetermined {
+                    reason: UnknownReason::NumericLimit,
+                    work: budget.usage(),
+                };
+            }
+        };
         let checks = [
             (
                 CoordinateAxis::X,
@@ -843,11 +937,56 @@ pub(crate) struct PhasePolynomials {
     pub(crate) acceleration_y: Polynomial,
     pub(crate) jerk_x: Polynomial,
     pub(crate) jerk_y: Polynomial,
+    pub(crate) heading_x: Polynomial,
+    pub(crate) heading_y: Polynomial,
+    pub(crate) angular: AngularPolynomials,
+}
+
+#[derive(Clone)]
+pub(crate) struct AngularPolynomials {
+    velocity_numerator: Polynomial,
+    velocity_denominator: Polynomial,
+    acceleration_numerator: Polynomial,
+    acceleration_denominator: Polynomial,
+    jerk_numerator: Polynomial,
+    jerk_denominator: Polynomial,
+}
+
+impl AngularPolynomials {
+    fn velocity_at(
+        &self,
+        at: &Rational,
+        limits: NumericLimits,
+    ) -> Result<Rational, TrajectoryError> {
+        self.velocity_numerator
+            .evaluate(at, limits)?
+            .checked_div(&self.velocity_denominator.evaluate(at, limits)?, limits)
+            .map_err(TrajectoryError::Scalar)
+    }
+
+    fn acceleration_at(
+        &self,
+        at: &Rational,
+        limits: NumericLimits,
+    ) -> Result<Rational, TrajectoryError> {
+        self.acceleration_numerator
+            .evaluate(at, limits)?
+            .checked_div(&self.acceleration_denominator.evaluate(at, limits)?, limits)
+            .map_err(TrajectoryError::Scalar)
+    }
+
+    fn jerk_at(&self, at: &Rational, limits: NumericLimits) -> Result<Rational, TrajectoryError> {
+        self.jerk_numerator
+            .evaluate(at, limits)?
+            .checked_div(&self.jerk_denominator.evaluate(at, limits)?, limits)
+            .map_err(TrajectoryError::Scalar)
+    }
 }
 
 pub(crate) fn phase_polynomials(
     path: &Path,
     phase: &TranslationPhase,
+    heading_law: &HeadingLaw,
     tick_scale: &TickScale,
     limits: NumericLimits,
 ) -> Result<PhasePolynomials, TrajectoryError> {
@@ -863,6 +1002,8 @@ pub(crate) fn phase_polynomials(
     let progress = phase.progress.to_power(limits)?;
     let position_x = path_x.compose(&progress, limits)?;
     let position_y = path_y.compose(&progress, limits)?;
+    let heading_x = affine_progress(&heading_law.start.x, &heading_law.end.x, &progress, limits)?;
+    let heading_y = affine_progress(&heading_law.start.y, &heading_law.end.y, &progress, limits)?;
     let seconds = phase
         .duration_ticks
         .checked_mul(tick_scale.seconds_per_tick(), limits)?;
@@ -872,6 +1013,7 @@ pub(crate) fn phase_polynomials(
     let acceleration_y = divide_polynomial(&velocity_y.derivative(limits)?, &seconds, limits)?;
     let jerk_x = divide_polynomial(&acceleration_x.derivative(limits)?, &seconds, limits)?;
     let jerk_y = divide_polynomial(&acceleration_y.derivative(limits)?, &seconds, limits)?;
+    let angular = angular_polynomials(&heading_x, &heading_y, &seconds, limits)?;
     Ok(PhasePolynomials {
         position_x,
         position_y,
@@ -881,7 +1023,84 @@ pub(crate) fn phase_polynomials(
         acceleration_y,
         jerk_x,
         jerk_y,
+        heading_x,
+        heading_y,
+        angular,
     })
+}
+
+fn affine_progress(
+    start: &Rational,
+    end: &Rational,
+    progress: &Polynomial,
+    limits: NumericLimits,
+) -> Result<Polynomial, TrajectoryError> {
+    let delta = end.checked_sub(start, limits)?;
+    Polynomial::new(alloc::vec![start.clone()])
+        .checked_add(
+            &progress.checked_mul(&Polynomial::new(alloc::vec![delta]), limits)?,
+            limits,
+        )
+        .map_err(TrajectoryError::Polynomial)
+}
+
+fn angular_polynomials(
+    heading_x: &Polynomial,
+    heading_y: &Polynomial,
+    seconds: &Rational,
+    limits: NumericLimits,
+) -> Result<AngularPolynomials, TrajectoryError> {
+    let derivative_x = heading_x.derivative(limits)?;
+    let derivative_y = heading_y.derivative(limits)?;
+    let cross = heading_x
+        .checked_mul(&derivative_y, limits)?
+        .checked_sub(&heading_y.checked_mul(&derivative_x, limits)?, limits)?;
+    let norm_squared = sum_squares(heading_x, heading_y, limits)?;
+    let norm_derivative = norm_squared.derivative(limits)?;
+    let acceleration_numerator = cross
+        .derivative(limits)?
+        .checked_mul(&norm_squared, limits)?
+        .checked_sub(&cross.checked_mul(&norm_derivative, limits)?, limits)?;
+    let jerk_numerator = acceleration_numerator
+        .derivative(limits)?
+        .checked_mul(&norm_squared, limits)?
+        .checked_sub(
+            &scale_polynomial(
+                &acceleration_numerator.checked_mul(&norm_derivative, limits)?,
+                &Rational::from_integer(2.into(), limits)?,
+                limits,
+            )?,
+            limits,
+        )?;
+    let seconds_squared = seconds.checked_mul(seconds, limits)?;
+    let seconds_cubed = seconds_squared.checked_mul(seconds, limits)?;
+    let norm_squared_twice = norm_squared.checked_mul(&norm_squared, limits)?;
+    let norm_squared_thrice = norm_squared_twice.checked_mul(&norm_squared, limits)?;
+    Ok(AngularPolynomials {
+        velocity_numerator: cross.clone(),
+        velocity_denominator: norm_squared
+            .checked_mul(&Polynomial::new(alloc::vec![seconds.clone()]), limits)?,
+        acceleration_numerator,
+        acceleration_denominator: norm_squared_twice
+            .checked_mul(&Polynomial::new(alloc::vec![seconds_squared]), limits)?,
+        jerk_numerator,
+        jerk_denominator: norm_squared_thrice
+            .checked_mul(&Polynomial::new(alloc::vec![seconds_cubed]), limits)?,
+    })
+}
+
+fn scale_polynomial(
+    polynomial: &Polynomial,
+    scalar: &Rational,
+    limits: NumericLimits,
+) -> Result<Polynomial, TrajectoryError> {
+    polynomial
+        .coefficients()
+        .iter()
+        .map(|coefficient| coefficient.checked_mul(scalar, limits))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Polynomial::new)
+        .map_err(TrajectoryError::Scalar)
 }
 
 fn divide_polynomial(
@@ -916,6 +1135,7 @@ fn verify_inner(
         .validate()
         .map_err(|error| VerifyError::Rejected(VerifyFailure::Structural(error)))?;
     if candidate.phases.len() != candidate.path.len()
+        || candidate.heading_laws.len() != candidate.phases.len()
         || candidate
             .phases
             .iter()
@@ -928,6 +1148,20 @@ fn verify_inner(
         Rational::zero(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
     let one =
         Rational::one(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let first_heading =
+        candidate
+            .heading_laws
+            .first()
+            .ok_or(VerifyError::Rejected(VerifyFailure::Structural(
+                TrajectoryError::InvalidHeadingLaw,
+            )))?;
+    if !directions_match(&candidate.heading, &first_heading.start, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+    {
+        return Err(VerifyError::Rejected(VerifyFailure::Structural(
+            TrajectoryError::InvalidHeadingLaw,
+        )));
+    }
     let speed_limit = motion_limits
         .linear_speed
         .checked_mul(&motion_limits.linear_speed, limits)
@@ -947,6 +1181,19 @@ fn verify_inner(
             return Err(VerifyError::Rejected(VerifyFailure::InvalidDuration {
                 phase: phase_index,
             }));
+        }
+        let heading_law = candidate
+            .heading_laws
+            .get(phase_index)
+            .ok_or(VerifyError::Rejected(VerifyFailure::Structural(
+                TrajectoryError::InvalidHeadingLaw,
+            )))?;
+        if !heading_law_is_nonzero(heading_law, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+        {
+            return Err(VerifyError::Rejected(VerifyFailure::Structural(
+                TrajectoryError::InvalidHeadingLaw,
+            )));
         }
         let segment = candidate
             .path
@@ -998,8 +1245,14 @@ fn verify_inner(
                 phase: phase_index,
             }));
         }
-        let polynomials = phase_polynomials(&candidate.path, phase, &candidate.tick_scale, limits)
-            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let polynomials = phase_polynomials(
+            &candidate.path,
+            phase,
+            heading_law,
+            &candidate.tick_scale,
+            limits,
+        )
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
         let speed_square = sum_squares(&polynomials.velocity_x, &polynomials.velocity_y, limits)
             .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
         let acceleration_square = sum_squares(
@@ -1037,14 +1290,44 @@ fn verify_inner(
             limits,
             budget,
         )?;
+        let angular_speed_bound = prove_rational_upper_bound(
+            &polynomials.angular.velocity_numerator,
+            &polynomials.angular.velocity_denominator,
+            &motion_limits.angular_speed,
+            phase_index,
+            KinematicQuantity::AngularSpeed,
+            config.max_depth,
+            limits,
+            budget,
+        )?;
+        let angular_acceleration_bound = prove_rational_upper_bound(
+            &polynomials.angular.acceleration_numerator,
+            &polynomials.angular.acceleration_denominator,
+            &motion_limits.angular_acceleration,
+            phase_index,
+            KinematicQuantity::AngularAcceleration,
+            config.max_depth,
+            limits,
+            budget,
+        )?;
+        let angular_jerk_bound = prove_rational_upper_bound(
+            &polynomials.angular.jerk_numerator,
+            &polynomials.angular.jerk_denominator,
+            &motion_limits.angular_jerk,
+            phase_index,
+            KinematicQuantity::AngularJerk,
+            config.max_depth,
+            limits,
+            budget,
+        )?;
         bounds.push(PhaseBounds {
             phase: phase_index,
             speed_squared: speed_bound,
             acceleration_squared: acceleration_bound,
             jerk_squared: jerk_bound,
-            angular_speed_squared: zero.clone(),
-            angular_acceleration_squared: zero.clone(),
-            angular_jerk_squared: zero.clone(),
+            angular_speed_squared: angular_speed_bound,
+            angular_acceleration_squared: angular_acceleration_bound,
+            angular_jerk_squared: angular_jerk_bound,
         });
         verified_phases.push(polynomials);
     }
@@ -1053,6 +1336,8 @@ fn verify_inner(
         .ok_or(VerifyError::Rejected(VerifyFailure::PathCoverage))?;
     if !matches_boundary(first, &boundaries.start, &zero, limits)
         .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+        || !angular_boundary_is_rest(first, &zero, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
     {
         return Err(VerifyError::Rejected(VerifyFailure::Structural(
             TrajectoryError::BoundaryStateMismatch,
@@ -1063,6 +1348,8 @@ fn verify_inner(
         .ok_or(VerifyError::Rejected(VerifyFailure::PathCoverage))?;
     if !matches_boundary(last, &boundaries.end, &one, limits)
         .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+        || !angular_boundary_is_rest(last, &one, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
     {
         return Err(VerifyError::Rejected(VerifyFailure::Structural(
             TrajectoryError::BoundaryStateMismatch,
@@ -1101,6 +1388,22 @@ fn phase_boundary_matches(
 ) -> Result<bool, TrajectoryError> {
     let zero = Rational::zero(limits)?;
     let one = Rational::one(limits)?;
+    let left_heading_x = left.heading_x.evaluate(&one, limits)?;
+    let left_heading_y = left.heading_y.evaluate(&one, limits)?;
+    let right_heading_x = right.heading_x.evaluate(&zero, limits)?;
+    let right_heading_y = right.heading_y.evaluate(&zero, limits)?;
+    let heading_cross = left_heading_x
+        .checked_mul(&right_heading_y, limits)?
+        .checked_sub(
+            &left_heading_y.checked_mul(&right_heading_x, limits)?,
+            limits,
+        )?;
+    let heading_dot = left_heading_x
+        .checked_mul(&right_heading_x, limits)?
+        .checked_add(
+            &left_heading_y.checked_mul(&right_heading_y, limits)?,
+            limits,
+        )?;
     let left_values = [
         left.position_x.evaluate(&one, limits)?,
         left.position_y.evaluate(&one, limits)?,
@@ -1108,6 +1411,8 @@ fn phase_boundary_matches(
         left.velocity_y.evaluate(&one, limits)?,
         left.acceleration_x.evaluate(&one, limits)?,
         left.acceleration_y.evaluate(&one, limits)?,
+        left.angular.velocity_at(&one, limits)?,
+        left.angular.acceleration_at(&one, limits)?,
     ];
     let right_values = [
         right.position_x.evaluate(&zero, limits)?,
@@ -1116,8 +1421,55 @@ fn phase_boundary_matches(
         right.velocity_y.evaluate(&zero, limits)?,
         right.acceleration_x.evaluate(&zero, limits)?,
         right.acceleration_y.evaluate(&zero, limits)?,
+        right.angular.velocity_at(&zero, limits)?,
+        right.angular.acceleration_at(&zero, limits)?,
     ];
-    Ok(left_values == right_values)
+    Ok(heading_cross.is_zero() && heading_dot > zero && left_values == right_values)
+}
+
+fn angular_boundary_is_rest(
+    polynomials: &PhasePolynomials,
+    at: &Rational,
+    limits: NumericLimits,
+) -> Result<bool, TrajectoryError> {
+    Ok(polynomials.angular.velocity_at(at, limits)?.is_zero()
+        && polynomials.angular.acceleration_at(at, limits)?.is_zero())
+}
+
+fn heading_law_is_nonzero(
+    law: &HeadingLaw,
+    limits: NumericLimits,
+) -> Result<bool, TrajectoryError> {
+    let cross = law
+        .start
+        .x
+        .checked_mul(&law.end.y, limits)?
+        .checked_sub(&law.start.y.checked_mul(&law.end.x, limits)?, limits)?;
+    if !cross.is_zero() {
+        return Ok(true);
+    }
+    let dot = law
+        .start
+        .x
+        .checked_mul(&law.end.x, limits)?
+        .checked_add(&law.start.y.checked_mul(&law.end.y, limits)?, limits)?;
+    Ok(dot.numerator().is_positive())
+}
+
+fn directions_match(
+    left: &Direction2,
+    right: &Direction2,
+    limits: NumericLimits,
+) -> Result<bool, TrajectoryError> {
+    let cross = left
+        .x
+        .checked_mul(&right.y, limits)?
+        .checked_sub(&left.y.checked_mul(&right.x, limits)?, limits)?;
+    let dot = left
+        .x
+        .checked_mul(&right.x, limits)?
+        .checked_add(&left.y.checked_mul(&right.y, limits)?, limits)?;
+    Ok(cross.is_zero() && dot.numerator().is_positive())
 }
 
 fn sum_squares(
@@ -1148,6 +1500,183 @@ fn prove_upper_bound(
         phase,
         quantity,
         0,
+        max_depth,
+        limits,
+        budget,
+    )
+}
+
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+fn prove_rational_upper_bound(
+    numerator: &Polynomial,
+    denominator: &Polynomial,
+    limit: &Rational,
+    phase: usize,
+    quantity: KinematicQuantity,
+    max_depth: u32,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> Result<Rational, VerifyError> {
+    if numerator.coefficients().iter().all(Rational::is_zero) {
+        return Rational::zero(limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit));
+    }
+    let limit_squared = limit
+        .checked_mul(limit, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let numerator_squared = numerator
+        .checked_mul(numerator, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let denominator_squared = denominator
+        .checked_mul(denominator, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let scaled_denominator = scale_polynomial(&denominator_squared, &limit_squared, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let difference = scaled_denominator
+        .checked_sub(&numerator_squared, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let degree = difference
+        .degree()
+        .unwrap_or(0)
+        .max(numerator.degree().unwrap_or(0))
+        .max(denominator.degree().unwrap_or(0));
+    let difference = difference
+        .to_bernstein(degree, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let numerator = numerator
+        .to_bernstein(degree, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let denominator = denominator
+        .to_bernstein(degree, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let zero =
+        Rational::zero(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let one =
+        Rational::one(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    prove_rational_cell(
+        &difference,
+        &numerator,
+        &denominator,
+        &zero,
+        &one,
+        &limit_squared,
+        phase,
+        quantity,
+        0,
+        max_depth,
+        limits,
+        budget,
+    )?;
+    Ok(limit_squared)
+}
+
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+fn prove_rational_cell(
+    difference: &BernsteinPolynomial,
+    numerator: &BernsteinPolynomial,
+    denominator: &BernsteinPolynomial,
+    start: &Rational,
+    end: &Rational,
+    limit_squared: &Rational,
+    phase: usize,
+    quantity: KinematicQuantity,
+    depth: u32,
+    max_depth: u32,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> Result<(), VerifyError> {
+    budget
+        .charge(BudgetKind::Subdivision)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::BudgetExhausted))?;
+    let lower = difference
+        .controls()
+        .iter()
+        .min()
+        .ok_or(VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    if lower
+        >= &Rational::zero(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+    {
+        return Ok(());
+    }
+    let half = Rational::new(BigInt::from(1), BigInt::from(2), limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let difference_at_mid = difference
+        .evaluate(&half, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    if difference_at_mid.numerator().is_negative() {
+        let numerator_at_mid = numerator
+            .evaluate(&half, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let denominator_at_mid = denominator
+            .evaluate(&half, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        if denominator_at_mid.is_zero() {
+            return Err(VerifyError::Unknown(UnknownReason::NumericLimit));
+        }
+        let value_squared = numerator_at_mid
+            .checked_div(&denominator_at_mid, limits)
+            .and_then(|value| value.checked_mul(&value, limits))
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let at = start
+            .checked_add(
+                &end.checked_sub(start, limits)
+                    .and_then(|span| span.checked_mul(&half, limits))
+                    .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?,
+                limits,
+            )
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        return Err(VerifyError::Rejected(VerifyFailure::LimitViolation {
+            phase,
+            quantity,
+            at,
+            value_squared,
+            limit_squared: limit_squared.clone(),
+        }));
+    }
+    if depth >= max_depth {
+        return Err(VerifyError::Unknown(UnknownReason::RefinementLimit));
+    }
+    let (difference_left, difference_right) = difference
+        .split(&half, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let (numerator_left, numerator_right) = numerator
+        .split(&half, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let (denominator_left, denominator_right) = denominator
+        .split(&half, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let middle = start
+        .checked_add(
+            &end.checked_sub(start, limits)
+                .and_then(|span| span.checked_mul(&half, limits))
+                .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?,
+            limits,
+        )
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    prove_rational_cell(
+        &difference_left,
+        &numerator_left,
+        &denominator_left,
+        start,
+        &middle,
+        limit_squared,
+        phase,
+        quantity,
+        depth + 1,
+        max_depth,
+        limits,
+        budget,
+    )?;
+    prove_rational_cell(
+        &difference_right,
+        &numerator_right,
+        &denominator_right,
+        &middle,
+        end,
+        limit_squared,
+        phase,
+        quantity,
+        depth + 1,
         max_depth,
         limits,
         budget,
