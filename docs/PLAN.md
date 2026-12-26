@@ -1,0 +1,138 @@
+# Tempo implementation plan
+
+This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into reviewable implementation slices. The specification remains authoritative. Proposed API names and internal module boundaries may change when implementation evidence supports it, but a stage cannot weaken a normative invariant to pass its exit gate.
+
+## Working rules
+
+- Keep `tempo` a deterministic, integration-neutral Rust library. Build the core with `no_std + alloc`; add `std`, serialization, and CLI support as explicit features or separate workspace crates.
+- Preserve the supplied ordered path exactly. Time parameterization may change progress over that path, but must not alter its geometry.
+- Treat exact rational arithmetic and conservative continuous-domain proofs as correctness requirements. Use typed `Undetermined`/budget outcomes whenever proof work or numeric limits prevent a conclusion.
+- Keep generation and verification independent. A candidate becomes `CertifiedTrajectory` only after complete verification against the request.
+- Implement and document the assurance boundary: kinematic certification is not collision checking, physical reachability, braking assurance, or execution authority.
+- Make deterministic work budgets, ordering, and outcomes explicit. Do not rely on wall-clock time or unbounded search.
+- Update the Warmplane skill and user/integrator/architecture docs when the relevant capabilities or public behavior change, as required by `AGENTS.md`.
+
+## Stage 0 — workspace and numeric foundation
+
+**Status:** Implemented on 2026-12-26. The RustSec advisory database check remains pending because this environment could not access the network.
+
+**Scope**
+
+- Replace the single-file stub with the workspace/package structure needed for the core and CLI, without splitting the core prematurely.
+- Establish edition/MSRV, license files, `no_std + alloc` feature policy, CI skeleton, README, fixture layout, and `docs/decisions.md`.
+- Select and document an established exact-arithmetic primitive. Define canonical rational construction, checked operations, bit/resource limits, typed errors, units/frame/tick-scale types, and caller-controlled work budgets.
+- Forbid unsafe code in first-party production crates and establish deterministic operation accounting.
+
+**Exit gate**
+
+- Core builds without default features and has no undeclared ecosystem dependency.
+- Rational normalization, invalid input handling, overflow/resource-limit behavior, and budget accounting have executable tests.
+- MSRV and dependency choice are recorded with rationale; unsupported target claims are not made.
+
+## Stage 1 — polynomial and spatial geometry
+
+**Scope**
+
+- Implement exact polynomial arithmetic, differentiation, composition, Bernstein conversion/restriction/elevation, de Casteljau subdivision, rational intervals, and certified square-root brackets.
+- Add validated line/cubic segments, ordered paths, exact restrictions, path locations, and exact endpoint continuity checks.
+- Implement regularity checks and exact common endpoint derivative deflation; distinguish unsupported interior cusps from unresolved regularity.
+- Implement certified arc-length lower/upper bounds from chord/control-polygon bounds with bounded refinement and explicit tolerance status.
+
+**Exit gate**
+
+- Geometry/numeric vectors G01–G04 pass, including irrational-root cusp handling and exact binary-float import behavior if float helpers are included.
+- Bounds are conservative, refinements preserve soundness, and unresolved proofs remain unresolved.
+- The core still builds `no_std`; no hidden rounding or geometry repair is present.
+
+## Stage 2 — trajectory representation and independent verifier
+
+**Scope**
+
+- Add rational direction headings, holonomic and differential-drive profiles, explicit limits, annotated path spans, progress polynomials, and translate/hold/rotate phases.
+- Implement exact state evaluation and physical-time derivatives through jerk, angular jerk, and supported wheel quantities.
+- Validate path coverage, monotone progress, model compatibility, exact pose/derivative continuity, stop/no-stop semantics, and both one-sided jerk bounds.
+- Implement continuous-domain verification with deterministic subdivision, witnesses, conservative bounds, and `Certified`/`Rejected`/`Undetermined` outcomes. Add an independent checker for emitted proof records if certificates are emitted.
+- Keep supported constraints explicit; return typed unsupported or unknown results instead of silently omitting derived quantities.
+
+**Exit gate**
+
+- T01–T06 and V01–V04/V06–V08 pass, including independent reference checks for derivatives and proof coverage.
+- No candidate can become certified from samples, cached maxima, or caller-supplied certificate claims alone.
+- Joins prove exact pose, velocity, acceleration, angular velocity, and angular acceleration continuity; jerk is checked on both sides.
+
+## Stage 3 — conservative rest-to-rest generation
+
+**Scope**
+
+- Implement the canonical quintic smoothstep and the validated Hermite quintic family.
+- Generate baseline rest-to-rest translation, permitted in-place turns, and explicitly requested holds without adding implicit waits.
+- Determine duration using fixed conservative bounds and checked integer dilation; implement timing requests and deterministic bounded search/refinement.
+- Independently verify every materialized candidate before returning it. Preserve distinct invalid, unsupported, no-certified-candidate, budget-exhausted, and proven-infeasible outcomes.
+- Add the standalone planned-stop candidate with caller-supplied nonzero start state and fixed duration; do not treat it as a scheduler edge.
+- Add CLI commands for validate, parameterize, verify, length, and stop with bounded budgets and structured output.
+
+**Exit gate**
+
+- T07–T08, duration fixtures, and V09 pass; T02 straight-line behavior agrees with the analytical reference within certified bounds.
+- Full path coverage, exact requested timing semantics, permitted stop/turn behavior, and final independent verification are enforced.
+- Heuristic/profile failure is never reported as global infeasibility without a proof covering the supported problem.
+
+## Stage 4 — deterministic fly-through profiles
+
+**Scope**
+
+- Implement the finite candidate family for compatible non-stop joins: endpoint slopes, solved endpoint accelerations, monotonicity checks, and exact continuity checks.
+- Add declared candidate ordering, optional-join fallback, uniform dilation of connected blocks, bounded candidate accounting, and honest selection quality.
+- Retain stop-at-join fallback only where annotations permit it. Never relax a mandatory no-stop annotation or repair geometry.
+
+**Exit gate**
+
+- V05–V08 and randomized join/reference tests pass.
+- Compatible joins can be certified; incompatible mandatory joins are rejected or proven infeasible only when the proof is complete.
+- Uniform block dilation preserves joins; independently scaling a non-rest join is rejected.
+
+## Stage 5 — certified export and scheduler templates
+
+**Scope**
+
+- Export authoritative time-polynomial trajectories to piecewise cubic translation and rational rotation-chart approximations with same-time position and angle error proofs.
+- Add exact coverage/continuity checks and an independent export checker. Bind each export to its source trajectory, model, frame, units, and time domain.
+- Define canonical node poses and immutable positive integer-duration rest-to-rest edge templates. Check endpoint rest state, profile identity, duration identity, and complete occupancy coverage.
+- Add versioned validated DTOs and CLI support for sampling and export. Deserialization yields unverified candidates requiring validation.
+- Keep Clearpath, Footprint, Interlock, and Swarm out of core dependencies; provide plain-data examples/contracts only until separately pinned adapters exist.
+
+**Exit gate**
+
+- E01–E10 pass as executable vectors or explicitly named integration procedures.
+- Every accepted approximation covers the full time domain with verified same-time error bounds and exact shared endpoints.
+- Unknown, partial, retimed, or non-rest artifacts cannot become scheduler templates.
+
+## Stage 6 — hardening and v0.1 publication
+
+**Scope**
+
+- Complete extended property/differential tests, malformed-input and certificate fuzzing, deterministic replay checks, and target/build checks.
+- Measure the benchmark program in SPEC.md §18 and record environment, work, latency, memory, certification rates, duration, and unresolved outcomes.
+- Finish API/CLI docs, integration cookbook, fixtures/seeds, package/license review, and documented deviations/limitations.
+- Verify all normative conformance vectors are executable tests or named integration procedures.
+
+**Exit gate**
+
+- All mandatory stages are complete; no placeholder implementation remains in a required path.
+- Required CI commands in SPEC.md §17 pass, or any unavailable target/toolchain is documented with evidence and scope.
+- No first-party production unsafe code; no_std + alloc and supported serde configurations are verified.
+- Release notes and documentation make no physical safety, collision-freedom, or time-optimality claims beyond proven behavior.
+
+## Cross-stage review checklist
+
+For each implementation slice, review these questions before merging it into the next stage:
+
+1. Does it preserve the exact ordered spatial path and all source identities?
+2. Are every requested continuous quantity and both applicable boundary sides either proven or reported unknown?
+3. Are arithmetic, allocation, subdivision, candidate, and output work bounded and accounted for?
+4. Are unsupported behavior, proof failure, infeasibility, and a violated candidate represented distinctly?
+5. Does any public behavior change require updates to the Warmplane skill, user guide, integrator guides, or whitepaper/architecture docs?
+
+## Initial repository state
+
+At plan creation, the repository contains a minimal Cargo package and `src/main.rs` stub. No existing library architecture or implementation is assumed. The first implementation slice should therefore establish Stage 0 and retain the spec as the normative source; it should not attempt to implement the full scope in one change.
