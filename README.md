@@ -12,8 +12,11 @@ stage status and [docs/USER-GUIDE.md](docs/USER-GUIDE.md) for supported use.
 
 - `crates/tempo` is the integration-neutral core library. It defaults to
   `no_std + alloc` and forbids unsafe code.
-- `crates/tempo-cli` is a standard-library shell; request parsing and user
-  commands are not implemented yet.
+- `crates/tempo-cli` is a standard-library command line tool with version 1
+  JSON support for `validate`, `length`, `parameterize`, `stop`, `verify`,
+  `sample`, and `export`. The current request model supports constant-heading
+  holonomic translation; see the [user guide](docs/USER-GUIDE.md) for the
+  schema and current limits.
 
 The core's initial numeric policy accepts rational numerator and denominator
 components up to 64 bits, normalized intermediate components up to 512 bits,
@@ -27,6 +30,7 @@ does not round to fit.
 cargo check --workspace
 cargo check -p tempo --no-default-features
 cargo test --workspace
+cargo run -p tempo-cli -- validate request.json
 ```
 
 The workspace targets Rust 1.85 or newer. The exact arithmetic dependency
