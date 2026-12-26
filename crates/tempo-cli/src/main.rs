@@ -7,12 +7,12 @@ use std::process::ExitCode;
 use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 use tempo::{
-    BoundaryConditions, BoundaryState, Direction2, DurationRequest, ExportCheckOutcome,
+    AxisLimits, BoundaryConditions, BoundaryState, Direction2, DurationRequest, ExportCheckOutcome,
     ExportConfig, ExportOutcome, GenerateRequest, LengthConfig, MotionLimits, NumericLimits, Path,
-    PathLocation, Point2, Rational, Segment, StopOutcome, StopRequest, TickScale, Trajectory,
-    TranslationPhase, VerificationConfig, VerifyOutcome, WorkBudget, arc_length_bounds,
+    PathLocation, Point2, Rational, Segment, SignedLimit, StopOutcome, StopRequest, TickScale,
+    Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome, WorkBudget, arc_length_bounds,
     check_pose_approximation, export_trajectory, parameterize, plan_stop, verify_trajectory,
-    verify_trajectory_with_boundaries,
+    verify_trajectory_with_axis_limits, verify_trajectory_with_boundaries,
 };
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -31,6 +31,8 @@ struct RequestDto {
     heading: [Rat; 2],
     path: Vec<SegmentDto>,
     limits: LimitsDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    axis_limits: Option<AxisLimitsDto>,
     timing: TimingDto,
     budget: BudgetDto,
 }
@@ -57,6 +59,24 @@ struct LimitsDto {
     angular_speed: Rat,
     angular_acceleration: Rat,
     angular_jerk: Rat,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct AxisLimitsDto {
+    velocity_x: SignedRangeDto,
+    velocity_y: SignedRangeDto,
+    acceleration_x: SignedRangeDto,
+    acceleration_y: SignedRangeDto,
+    jerk_x: SignedRangeDto,
+    jerk_y: SignedRangeDto,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct SignedRangeDto {
+    lower: Rat,
+    upper: Rat,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -327,12 +347,12 @@ fn run() -> Result<(), (u8, String)> {
                     let trajectory = trajectory.trajectory();
                     let candidate = CandidateDto {
                         schema_version: 1,
-                        frame: request_dto.frame,
-                        length_unit: request_dto.length_unit,
-                        vehicle: request_dto.vehicle,
-                        seconds_per_tick: request_dto.seconds_per_tick,
-                        heading: request_dto.heading,
-                        path: request_dto.path,
+                        frame: request_dto.frame.clone(),
+                        length_unit: request_dto.length_unit.clone(),
+                        vehicle: request_dto.vehicle.clone(),
+                        seconds_per_tick: request_dto.seconds_per_tick.clone(),
+                        heading: request_dto.heading.clone(),
+                        path: request_dto.path.clone(),
                         phases: trajectory
                             .phases()
                             .iter()
@@ -349,6 +369,31 @@ fn run() -> Result<(), (u8, String)> {
                             .collect(),
                         boundaries: None,
                     };
+                    if request_dto.axis_limits.is_some() {
+                        let candidate_trajectory =
+                            build_candidate(&request_dto, &candidate, request.numeric_limits)?;
+                        match verify_candidate(
+                            &candidate_trajectory,
+                            &candidate,
+                            &request,
+                            &request_dto,
+                            &mut budget,
+                        )? {
+                            VerifyOutcome::Certified { .. } => {}
+                            VerifyOutcome::Rejected { reason } => {
+                                return Err((
+                                    2,
+                                    format!("axis verification rejected candidate: {reason:?}"),
+                                ));
+                            }
+                            VerifyOutcome::Undetermined { reason, work } => {
+                                return Err((
+                                    3,
+                                    format!("axis verification unresolved ({reason:?}): {work:?}"),
+                                ));
+                            }
+                        }
+                    }
                     let output = serde_json::json!({
                         "schema_version": 1,
                         "status": "certified",
@@ -388,7 +433,7 @@ fn run() -> Result<(), (u8, String)> {
             let request = build_request(&request_dto)?;
             let trajectory = build_candidate(&request_dto, &candidate, request.numeric_limits)?;
             let mut budget = make_budget(request_dto.budget);
-            match verify_candidate(&trajectory, &candidate, &request, &mut budget)? {
+            match verify_candidate(&trajectory, &candidate, &request, &request_dto, &mut budget)? {
                 VerifyOutcome::Certified { bounds, .. } => print_json(&serde_json::json!({
                     "schema_version": 1,
                     "status": "certified",
@@ -429,12 +474,17 @@ fn run() -> Result<(), (u8, String)> {
             let request = build_request(&request_dto)?;
             let trajectory = build_candidate(&request_dto, &candidate, request.numeric_limits)?;
             let mut budget = make_budget(request_dto.budget);
-            let verification =
-                match verify_candidate(&trajectory, &candidate, &request, &mut budget)? {
-                    VerifyOutcome::Certified { .. } => "certified",
-                    VerifyOutcome::Rejected { .. } => "rejected",
-                    VerifyOutcome::Undetermined { .. } => "undetermined",
-                };
+            let verification = match verify_candidate(
+                &trajectory,
+                &candidate,
+                &request,
+                &request_dto,
+                &mut budget,
+            )? {
+                VerifyOutcome::Certified { .. } => "certified",
+                VerifyOutcome::Rejected { .. } => "rejected",
+                VerifyOutcome::Undetermined { .. } => "undetermined",
+            };
             let parsed_times = times
                 .times
                 .iter()
@@ -487,8 +537,13 @@ fn run() -> Result<(), (u8, String)> {
             let request = build_request(&request_dto)?;
             let trajectory = build_candidate(&request_dto, &candidate, request.numeric_limits)?;
             let mut budget = make_budget(request_dto.budget);
-            let certified = match verify_candidate(&trajectory, &candidate, &request, &mut budget)?
-            {
+            let certified = match verify_candidate(
+                &trajectory,
+                &candidate,
+                &request,
+                &request_dto,
+                &mut budget,
+            )? {
                 VerifyOutcome::Certified { trajectory, .. } => trajectory,
                 VerifyOutcome::Rejected { reason } => {
                     return Err((2, format!("candidate rejected: {reason:?}")));
@@ -594,12 +649,12 @@ fn run() -> Result<(), (u8, String)> {
             let motion = certified.trajectory();
             let candidate = CandidateDto {
                 schema_version: 1,
-                frame: stop_dto.request.frame,
-                length_unit: stop_dto.request.length_unit,
-                vehicle: stop_dto.request.vehicle,
-                seconds_per_tick: stop_dto.request.seconds_per_tick,
-                heading: stop_dto.request.heading,
-                path: stop_dto.request.path,
+                frame: stop_dto.request.frame.clone(),
+                length_unit: stop_dto.request.length_unit.clone(),
+                vehicle: stop_dto.request.vehicle.clone(),
+                seconds_per_tick: stop_dto.request.seconds_per_tick.clone(),
+                heading: stop_dto.request.heading.clone(),
+                path: stop_dto.request.path.clone(),
                 phases: motion
                     .phases()
                     .iter()
@@ -616,6 +671,27 @@ fn run() -> Result<(), (u8, String)> {
                     .collect(),
                 boundaries: Some(boundaries_to_dto(certified.boundaries())),
             };
+            if stop_dto.request.axis_limits.is_some() {
+                let candidate_trajectory = build_candidate(&stop_dto.request, &candidate, limits)?;
+                match verify_candidate(
+                    &candidate_trajectory,
+                    &candidate,
+                    &request,
+                    &stop_dto.request,
+                    &mut budget,
+                )? {
+                    VerifyOutcome::Certified { .. } => {}
+                    VerifyOutcome::Rejected { reason } => {
+                        return Err((2, format!("axis verification rejected stop: {reason:?}")));
+                    }
+                    VerifyOutcome::Undetermined { reason, work } => {
+                        return Err((
+                            3,
+                            format!("axis verification unresolved ({reason:?}): {work:?}"),
+                        ));
+                    }
+                }
+            }
             print_json(&serde_json::json!({
                 "schema_version": 1,
                 "status": "certified",
@@ -654,6 +730,9 @@ fn build_request(dto: &RequestDto) -> Result<GenerateRequest, (u8, String)> {
         ));
     }
     let limits = NumericLimits::spec_default();
+    if let Some(axis_limits) = &dto.axis_limits {
+        let _ = build_axis_limits(axis_limits, limits)?;
+    }
     let (path, heading, tick_scale) = build_geometry(dto)?;
     let motion_limits = MotionLimits {
         linear_speed: dto.limits.linear_speed.parse(limits).map_err(model_error)?,
@@ -834,13 +913,28 @@ fn verify_candidate(
     trajectory: &Trajectory,
     candidate: &CandidateDto,
     request: &GenerateRequest,
+    request_dto: &RequestDto,
     budget: &mut WorkBudget,
 ) -> Result<VerifyOutcome, (u8, String)> {
-    if let Some(boundaries) = &candidate.boundaries {
-        let boundaries = BoundaryConditions {
+    let boundaries = match &candidate.boundaries {
+        Some(boundaries) => BoundaryConditions {
             start: boundary_state_from_dto(&boundaries.start, request.numeric_limits)?,
             end: boundary_state_from_dto(&boundaries.end, request.numeric_limits)?,
-        };
+        },
+        None => rest_boundaries(request.numeric_limits)?,
+    };
+    if let Some(axis_dto) = &request_dto.axis_limits {
+        let axis_limits = build_axis_limits(axis_dto, request.numeric_limits)?;
+        Ok(verify_trajectory_with_axis_limits(
+            trajectory,
+            &request.limits,
+            &axis_limits,
+            &boundaries,
+            request.verification,
+            request.numeric_limits,
+            budget,
+        ))
+    } else if candidate.boundaries.is_some() {
         Ok(verify_trajectory_with_boundaries(
             trajectory,
             &request.limits,
@@ -858,6 +952,42 @@ fn verify_candidate(
             budget,
         ))
     }
+}
+
+fn build_axis_limits(
+    dto: &AxisLimitsDto,
+    limits: NumericLimits,
+) -> Result<AxisLimits, (u8, String)> {
+    let parse = |range: &SignedRangeDto| {
+        SignedLimit::new(
+            range.lower.parse(limits).map_err(model_error)?,
+            range.upper.parse(limits).map_err(model_error)?,
+            limits,
+        )
+        .map_err(|error| model_error(format!("invalid signed axis limit: {error:?}")))
+    };
+    Ok(AxisLimits {
+        velocity_x: parse(&dto.velocity_x)?,
+        velocity_y: parse(&dto.velocity_y)?,
+        acceleration_x: parse(&dto.acceleration_x)?,
+        acceleration_y: parse(&dto.acceleration_y)?,
+        jerk_x: parse(&dto.jerk_x)?,
+        jerk_y: parse(&dto.jerk_y)?,
+    })
+}
+
+fn rest_boundaries(limits: NumericLimits) -> Result<BoundaryConditions, (u8, String)> {
+    let zero = Rational::zero(limits).map_err(|error| model_error(format!("{error:?}")))?;
+    let rest = BoundaryState {
+        velocity_x: zero.clone(),
+        velocity_y: zero.clone(),
+        acceleration_x: zero.clone(),
+        acceleration_y: zero,
+    };
+    Ok(BoundaryConditions {
+        start: rest.clone(),
+        end: rest,
+    })
 }
 
 fn boundary_state_from_dto(

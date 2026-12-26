@@ -247,3 +247,48 @@ fn request_parser_rejects_unknown_fields_and_noncanonical_rationals() {
     assert_eq!(canonical_result.status.code(), Some(4));
     let _ = fs::remove_file(request_path);
 }
+
+#[test]
+fn cli_parameterization_enforces_optional_signed_axis_limits() {
+    let request_path = fixture_path("axis-request");
+    let mut request: serde_json::Value =
+        serde_json::from_str(request_json()).expect("parse request fixture");
+    request["axis_limits"] = serde_json::json!({
+        "velocity_x": {"lower": "-2/1", "upper": "2/1"},
+        "velocity_y": {"lower": "0/1", "upper": "0/1"},
+        "acceleration_x": {"lower": "-1/1", "upper": "1/1"},
+        "acceleration_y": {"lower": "0/1", "upper": "0/1"},
+        "jerk_x": {"lower": "-1/1", "upper": "1/1"},
+        "jerk_y": {"lower": "0/1", "upper": "0/1"}
+    });
+    fs::write(
+        &request_path,
+        serde_json::to_vec(&request).expect("serialize axis request"),
+    )
+    .expect("write axis request");
+    let accepted = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("parameterize")
+        .arg(&request_path)
+        .output()
+        .expect("parameterize within axis limits");
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+
+    request["axis_limits"]["velocity_x"]["upper"] = serde_json::json!("1/1");
+    fs::write(
+        &request_path,
+        serde_json::to_vec(&request).expect("serialize restrictive axis request"),
+    )
+    .expect("write restrictive axis request");
+    let rejected = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("parameterize")
+        .arg(&request_path)
+        .output()
+        .expect("parameterize outside axis limits");
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("AxisLimitViolation"));
+    let _ = fs::remove_file(request_path);
+}
