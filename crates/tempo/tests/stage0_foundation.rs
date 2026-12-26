@@ -60,3 +60,49 @@ fn work_budget_is_bounded_and_zero_means_no_work() {
     );
     assert_eq!(budget.usage(), [1, 0, 0, 0]);
 }
+
+#[test]
+fn deterministic_rational_operation_oracle() {
+    let numeric_limits = limits();
+    let mut state = 0x7d31_9ac5_u64;
+    for _ in 0..10_000 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let a = (state as i32 % 20_001) as i64;
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let b = ((state as i32 % 20_001) as i64).max(1);
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let c = (state as i32 % 20_001) as i64;
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let d = ((state as i32 % 20_001) as i64).max(1);
+        let left = Rational::new(a.into(), b.into(), numeric_limits).expect("bounded left");
+        let right = Rational::new(c.into(), d.into(), numeric_limits).expect("bounded right");
+        let product_left = left
+            .checked_mul(&right, numeric_limits)
+            .expect("bounded product");
+        let product_right =
+            Rational::new((a * c).into(), (b * d).into(), numeric_limits).expect("oracle product");
+        assert_eq!(product_left, product_right);
+        let sum_left = left
+            .checked_add(&right, numeric_limits)
+            .expect("bounded sum");
+        let sum_right = Rational::new((a * d + c * b).into(), (b * d).into(), numeric_limits)
+            .expect("oracle sum");
+        assert_eq!(sum_left, sum_right);
+        if c != 0 {
+            let quotient_left = left
+                .checked_div(&right, numeric_limits)
+                .expect("bounded quotient");
+            let quotient_right = Rational::new((a * d).into(), (b * c).into(), numeric_limits)
+                .expect("oracle quotient");
+            assert_eq!(quotient_left, quotient_right);
+        }
+    }
+}

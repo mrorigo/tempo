@@ -23,3 +23,25 @@ jobs:
       - run: cargo test --workspace --all-features
       - run: cargo test --workspace --release --all-features
       - run: cargo doc --workspace --all-features --no-deps
+
+  core-targets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown, x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p tempo --no-default-features --target wasm32-unknown-unknown
+      - run: cargo check -p tempo --no-default-features --target x86_64-unknown-linux-musl
+
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo fuzz run core_inputs -- -runs=1000
+      - run: cargo build -p tempo-cli --bin tempo
+      - run: TEMPO_CLI_BIN="$PWD/target/debug/tempo" cargo fuzz run cli_request -- -runs=100

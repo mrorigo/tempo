@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Deterministic exact planar path geometry and certified kinematic trajectory tools"
+repository = "https://github.com/mrorigo/tempo"
+readme = "../../README.md"
 
 [features]
 default = []
@@ -20,4 +23,8 @@ num-bigint.workspace = true
 
 [[bench]]
 name = "line_parameterization"
+harness = false
+
+[[bench]]
+name = "stage6_program"
 harness = false

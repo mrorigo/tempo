@@ -4,9 +4,8 @@ Tempo is a deterministic Rust library for exact planar path geometry,
 time-polynomial motion, continuous translational and angular kinematic checks,
 and conservative cubic/chart interchange. It preserves path geometry and separates
 mathematical kinematic guarantees from collision checking, physical
-reachability, and execution authority. The implementation is an incomplete
-subset of the normative draft; see [docs/PLAN.md](docs/PLAN.md) for current
-stage status and [docs/USER-GUIDE.md](docs/USER-GUIDE.md) for supported use.
+reachability, and execution authority. See [docs/USER-GUIDE.md](docs/USER-GUIDE.md)
+for the supported request formats and [docs/PLAN.md](docs/PLAN.md) for stage status.
 
 ## Workspace
 
@@ -15,8 +14,11 @@ stage status and [docs/USER-GUIDE.md](docs/USER-GUIDE.md) for supported use.
 - `crates/tempo-cli` is a standard-library command line tool with version 1
   JSON support for `validate`, `length`, `parameterize`, `stop`, `verify`,
   `sample`, and `export`. Requests support holonomic translation with constant
-  or per-segment affine heading laws and fixed holds at route knots; planned
-  stops remain constant-heading and export rejects holds or variable heading.
+  or per-segment affine heading laws, fixed holds and explicit in-place turns.
+  Export supports the certified heading and stationary phase forms implemented
+  by the core. Differential-drive verification currently supports straight
+  fixed-heading translation and explicit spins; curved-drive profiles are not
+  implemented.
   See the [user guide](docs/USER-GUIDE.md) for the schema and current limits.
 
 The core's initial numeric policy accepts rational numerator and denominator

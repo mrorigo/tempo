@@ -7,6 +7,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
+description = "Deterministic exact planar path geometry and certified kinematic trajectory tools"
+repository = "https://github.com/mrorigo/tempo"
+readme = "README.md"
 
 [workspace.dependencies]
 num-bigint = { version = "0.4.6", default-features = false }

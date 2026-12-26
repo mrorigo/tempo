@@ -1,0 +1,33 @@
+[package]
+name = "tempo-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+num-bigint = "0.4.6"
+
+[dependencies.tempo]
+path = "../crates/tempo"
+
+# Use independent workspace for fuzzers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "core_inputs"
+path = "fuzz_targets/core_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cli_request"
+path = "fuzz_targets/cli_request.rs"
+test = false
+doc = false
+bench = false

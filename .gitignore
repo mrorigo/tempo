@@ -1,1 +1,7 @@
 /target
+/fuzz/target
+/fuzz/artifacts
+
+/fuzz/corpus/*/*
+!/fuzz/corpus/core_inputs/zero_line
+!/fuzz/corpus/cli_request/empty_json
