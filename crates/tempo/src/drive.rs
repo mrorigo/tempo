@@ -3,6 +3,87 @@ use num_traits::Signed;
 
 use crate::{NumericLimits, Rational, TrajectoryError};
 
+/// Symmetric per-wheel angular speed, acceleration, and jerk magnitude limits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WheelLimits {
+    /// Maximum absolute left wheel angular speed.
+    pub left_speed: Rational,
+    /// Maximum absolute right wheel angular speed.
+    pub right_speed: Rational,
+    /// Maximum absolute left wheel angular acceleration.
+    pub left_acceleration: Rational,
+    /// Maximum absolute right wheel angular acceleration.
+    pub right_acceleration: Rational,
+    /// Maximum absolute left wheel angular jerk.
+    pub left_jerk: Rational,
+    /// Maximum absolute right wheel angular jerk.
+    pub right_jerk: Rational,
+}
+
+impl WheelLimits {
+    /// Validates that every wheel magnitude limit is strictly positive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrajectoryError::NonPositiveLimit`] for zero or negative
+    /// limits.
+    pub fn validate(&self) -> Result<(), TrajectoryError> {
+        if [
+            &self.left_speed,
+            &self.right_speed,
+            &self.left_acceleration,
+            &self.right_acceleration,
+            &self.left_jerk,
+            &self.right_jerk,
+        ]
+        .iter()
+        .any(|value| value.numerator().is_negative() || value.is_zero())
+        {
+            return Err(TrajectoryError::NonPositiveLimit);
+        }
+        Ok(())
+    }
+}
+
+/// Conservative squared wheel-rate bounds for one scheduled phase.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WheelPhaseBounds {
+    /// Scheduled phase index, including holds and rotations.
+    pub phase: usize,
+    /// Upper bound for left wheel angular speed squared.
+    pub left_speed_squared: Rational,
+    /// Upper bound for right wheel angular speed squared.
+    pub right_speed_squared: Rational,
+    /// Upper bound for left wheel angular acceleration squared.
+    pub left_acceleration_squared: Rational,
+    /// Upper bound for right wheel angular acceleration squared.
+    pub right_acceleration_squared: Rational,
+    /// Upper bound for left wheel angular jerk squared.
+    pub left_jerk_squared: Rational,
+    /// Upper bound for right wheel angular jerk squared.
+    pub right_jerk_squared: Rational,
+}
+
+/// Wheel quantity named by a continuous wheel-limit witness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WheelQuantity {
+    /// Wheel angular speed.
+    Speed,
+    /// Wheel angular acceleration.
+    Acceleration,
+    /// Wheel angular jerk.
+    Jerk,
+}
+
+/// Wheel named by a continuous wheel-limit witness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WheelSide {
+    /// Left wheel.
+    Left,
+    /// Right wheel.
+    Right,
+}
+
 /// Positive geometry parameters for an ideal differential-drive vehicle.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DifferentialDrive {

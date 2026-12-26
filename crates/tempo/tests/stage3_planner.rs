@@ -1,12 +1,13 @@
 use num_bigint::BigInt;
 use tempo::{
-    BernsteinPolynomial, BoundarySide, Direction2, DurationRequest, ExportConfig, ExportFailure,
+    BernsteinPolynomial, BoundarySide, DifferentialDrive, DifferentialDriveVerifyFailure,
+    DifferentialDriveVerifyOutcome, Direction2, DurationRequest, ExportConfig, ExportFailure,
     ExportOutcome, GenerateRequest, GenerationOutcome, HeadingLaw, HoldPhase, MotionLimits,
     NumericLimits, Path, PathLocation, Point2, Rational, RotatePhase, Segment, StopOutcome,
     StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome,
-    WorkBudget, dilate_rest_phase_block, export_trajectory, flythrough_candidate,
+    WheelLimits, WorkBudget, dilate_rest_phase_block, export_trajectory, flythrough_candidate,
     flythrough_line_candidate, parameterize, plan_stop, uniformly_dilate_candidate,
-    verify_trajectory,
+    verify_differential_drive_trajectory, verify_trajectory,
 };
 
 fn limits() -> NumericLimits {
@@ -60,6 +61,136 @@ fn exact_duration_candidate_is_independently_certified() {
             ..
         }
     ));
+}
+
+#[test]
+fn differential_drive_verifier_proves_straight_wheel_limits_continuously() {
+    let request = request(DurationRequest::ExactTicks { ticks: 10 });
+    let candidate = Trajectory::new(
+        request.path.clone(),
+        request.heading.clone(),
+        request.tick_scale.clone(),
+        vec![TranslationPhase {
+            segment: 0,
+            progress: rest_progress(),
+            duration_ticks: q(10, 1),
+        }],
+    );
+    let drive = DifferentialDrive::new(q(1, 2), q(1, 10)).expect("drive dimensions");
+    let wheel_limits = WheelLimits {
+        left_speed: q(19, 1),
+        right_speed: q(19, 1),
+        left_acceleration: q(10, 1),
+        right_acceleration: q(10, 1),
+        left_jerk: q(10, 1),
+        right_jerk: q(10, 1),
+    };
+    let result = verify_differential_drive_trajectory(
+        &candidate,
+        &request.limits,
+        &drive,
+        &wheel_limits,
+        request.verification,
+        limits(),
+        &mut WorkBudget::new(0, 200_000, 0, 0),
+    );
+    match result {
+        DifferentialDriveVerifyOutcome::Certified { wheel_bounds, .. } => {
+            assert_eq!(wheel_bounds.len(), 1);
+            assert!(wheel_bounds[0].left_speed_squared <= q(361, 1));
+            assert_eq!(wheel_bounds[0].left_speed_squared, q(5625, 16));
+            assert_eq!(wheel_bounds[0].right_speed_squared, q(5625, 16));
+        }
+        other => panic!("expected wheel profile to certify, got {other:?}"),
+    }
+
+    let too_slow_wheels = WheelLimits {
+        left_speed: q(18, 1),
+        right_speed: q(19, 1),
+        ..wheel_limits
+    };
+    let rejected = verify_differential_drive_trajectory(
+        &candidate,
+        &request.limits,
+        &drive,
+        &too_slow_wheels,
+        request.verification,
+        limits(),
+        &mut WorkBudget::new(0, 200_000, 0, 0),
+    );
+    assert!(matches!(
+        rejected,
+        DifferentialDriveVerifyOutcome::Rejected {
+            reason: DifferentialDriveVerifyFailure::WheelLimitExceeded {
+                wheel: tempo::WheelSide::Left,
+                quantity: tempo::WheelQuantity::Speed,
+                ..
+            }
+        }
+    ));
+}
+
+#[test]
+fn differential_drive_verifier_proves_explicit_spins_with_opposite_wheel_rates() {
+    let path = Path::new(
+        vec![Segment::Line([
+            Point2::new(q(0, 1), q(0, 1)),
+            Point2::new(q(10, 1), q(0, 1)),
+        ])],
+        limits(),
+    )
+    .expect("valid line path");
+    let east = Direction2::new(q(1, 1), q(0, 1)).expect("east heading");
+    let north = Direction2::new(q(0, 1), q(1, 1)).expect("north heading");
+    let candidate = Trajectory::new_with_stationary_phases(
+        path,
+        east.clone(),
+        vec![HeadingLaw::constant(east.clone())],
+        Vec::new(),
+        vec![RotatePhase {
+            after_segment: Some(0),
+            heading_law: HeadingLaw {
+                start: east,
+                end: north,
+            },
+            progress: rest_progress(),
+            duration_ticks: q(4, 1),
+        }],
+        TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
+        vec![TranslationPhase {
+            segment: 0,
+            progress: rest_progress(),
+            duration_ticks: q(10, 1),
+        }],
+    );
+    let mut motion = request(DurationRequest::ExactTicks { ticks: 10 }).limits;
+    motion.angular_jerk = q(10, 1);
+    let wheel_limits = WheelLimits {
+        left_speed: q(19, 1),
+        right_speed: q(19, 1),
+        left_acceleration: q(10, 1),
+        right_acceleration: q(10, 1),
+        left_jerk: q(10, 1),
+        right_jerk: q(10, 1),
+    };
+    let result = verify_differential_drive_trajectory(
+        &candidate,
+        &motion,
+        &DifferentialDrive::new(q(1, 2), q(1, 10)).expect("drive dimensions"),
+        &wheel_limits,
+        VerificationConfig { max_depth: 24 },
+        limits(),
+        &mut WorkBudget::new(0, 200_000, 0, 0),
+    );
+    match result {
+        DifferentialDriveVerifyOutcome::Certified { wheel_bounds, .. } => {
+            assert_eq!(wheel_bounds.len(), 2);
+            assert_eq!(wheel_bounds[0].left_speed_squared, q(5625, 16));
+            assert_eq!(wheel_bounds[1].left_speed_squared, q(361, 1));
+            assert_eq!(wheel_bounds[1].right_speed_squared, q(361, 1));
+        }
+        other => panic!("expected spin wheel limits to certify, got {other:?}"),
+    }
 }
 
 #[test]

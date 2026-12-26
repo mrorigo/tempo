@@ -884,10 +884,68 @@ pub enum VerifyOutcome {
     },
 }
 
+/// Result of kinematic and continuous wheel-limit verification.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DifferentialDriveVerifyOutcome {
+    /// Kinematics and all supported continuous wheel limits were proven.
+    Certified {
+        /// Opaque trajectory that passed both verifiers.
+        trajectory: Box<CertifiedTrajectory>,
+        /// Bounds for the ordinary kinematic constraints.
+        kinematic_bounds: Vec<PhaseBounds>,
+        /// Bounds for both wheel rates on each scheduled phase.
+        wheel_bounds: Vec<crate::WheelPhaseBounds>,
+    },
+    /// A structural condition or exact wheel-limit witness rejected the candidate.
+    Rejected {
+        /// Failure evidence.
+        reason: DifferentialDriveVerifyFailure,
+    },
+    /// Proof work ended without a complete result.
+    Undetermined {
+        /// Cause of unresolved verification.
+        reason: UnknownReason,
+        /// Number of completed budget operations by category.
+        work: [u64; 4],
+    },
+}
+
+/// Failure from differential-drive trajectory verification.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DifferentialDriveVerifyFailure {
+    /// The holonomic kinematic verifier rejected the candidate.
+    Kinematics(VerifyFailure),
+    /// A translation phase does not have constant heading or moves laterally.
+    UnsupportedPhase {
+        /// Scheduled phase containing the unsupported motion.
+        phase: usize,
+    },
+    /// A continuous wheel magnitude exceeded its configured limit.
+    WheelLimitExceeded {
+        /// Scheduled phase containing the exact witness.
+        phase: usize,
+        /// Wheel that exceeded its limit.
+        wheel: crate::WheelSide,
+        /// Derivative order that exceeded its limit.
+        quantity: crate::WheelQuantity,
+        /// Rational normalized phase time.
+        at: Rational,
+        /// Exact squared wheel magnitude at the witness.
+        value_squared: Rational,
+        /// Exact squared wheel magnitude limit.
+        limit_squared: Rational,
+    },
+    /// A wheel limit is zero or negative.
+    InvalidWheelLimits,
+    /// Track width or wheel radius is zero or negative.
+    InvalidDriveGeometry,
+}
+
 /// Conservative squared magnitude bounds for a verified scheduled phase.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PhaseBounds {
-    /// Scheduled phase index, including explicit holds.
+    /// Scheduled phase index, including holds and rotations.
     pub phase: usize,
     /// Upper bound for linear speed squared.
     pub speed_squared: Rational,
@@ -1034,11 +1092,11 @@ impl From<GeometryError> for TrajectoryError {
     }
 }
 
-/// Independently verifies path coverage and continuous translational limits.
+/// Independently verifies path coverage and continuous holonomic limits.
 ///
-/// This initial verifier supports a constant holonomic heading and translation
-/// phases covering each segment exactly once. It does not certify differential
-/// drive, in-place turns, holds, or varying heading laws.
+/// Translation and explicit stationary phases use exact heading laws and
+/// continuous rational or polynomial bounds. Use
+/// [`verify_differential_drive_trajectory`] to add supported wheel checks.
 pub fn verify_trajectory(
     candidate: &Trajectory,
     motion_limits: &MotionLimits,
@@ -1073,6 +1131,510 @@ pub fn verify_trajectory(
         limits,
         budget,
     )
+}
+
+/// Verifies straight fixed-heading differential-drive motion and in-place spins.
+///
+/// Translating phases must have a constant heading and zero lateral velocity.
+/// Curved tangent-following phases are reported as unsupported until their
+/// algebraic wheel-rate expressions are implemented. Wheel magnitude bounds are
+/// proved continuously for both wheels over every scheduled phase.
+///
+/// # Arguments
+///
+/// * `candidate` - Exact path and phase candidate.
+/// * `motion_limits` - Translational and angular limits.
+/// * `drive` - Positive track width and wheel radius.
+/// * `wheel_limits` - Positive per-wheel speed, acceleration, and jerk limits.
+/// * `config` - Continuous proof subdivision policy.
+/// * `limits` - Exact arithmetic resource policy.
+/// * `budget` - Shared finite proof-work budget.
+///
+/// # Returns
+///
+/// Returns a certified trajectory only when both the ordinary kinematic
+/// verifier and continuous wheel-limit proofs succeed.
+pub fn verify_differential_drive_trajectory(
+    candidate: &Trajectory,
+    motion_limits: &MotionLimits,
+    drive: &crate::DifferentialDrive,
+    wheel_limits: &crate::WheelLimits,
+    config: VerificationConfig,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> DifferentialDriveVerifyOutcome {
+    if wheel_limits.validate().is_err() {
+        return DifferentialDriveVerifyOutcome::Rejected {
+            reason: DifferentialDriveVerifyFailure::InvalidWheelLimits,
+        };
+    }
+    if crate::DifferentialDrive::new(drive.track_width.clone(), drive.wheel_radius.clone()).is_err()
+    {
+        return DifferentialDriveVerifyOutcome::Rejected {
+            reason: DifferentialDriveVerifyFailure::InvalidDriveGeometry,
+        };
+    }
+    let (trajectory, kinematic_bounds) =
+        match verify_trajectory(candidate, motion_limits, config, limits, budget) {
+            VerifyOutcome::Certified { trajectory, bounds } => (trajectory, bounds),
+            VerifyOutcome::Rejected { reason } => {
+                return DifferentialDriveVerifyOutcome::Rejected {
+                    reason: DifferentialDriveVerifyFailure::Kinematics(reason),
+                };
+            }
+            VerifyOutcome::Undetermined { reason, work } => {
+                return DifferentialDriveVerifyOutcome::Undetermined { reason, work };
+            }
+        };
+    let zero = match Rational::zero(limits) {
+        Ok(value) => value,
+        Err(_) => {
+            return DifferentialDriveVerifyOutcome::Undetermined {
+                reason: UnknownReason::NumericLimit,
+                work: budget.usage(),
+            };
+        }
+    };
+    let two = match Rational::from_integer(2.into(), limits) {
+        Ok(value) => value,
+        Err(_) => {
+            return DifferentialDriveVerifyOutcome::Undetermined {
+                reason: UnknownReason::NumericLimit,
+                work: budget.usage(),
+            };
+        }
+    };
+    let half_track = match drive.track_width.checked_div(&two, limits) {
+        Ok(value) => value,
+        Err(_) => {
+            return DifferentialDriveVerifyOutcome::Undetermined {
+                reason: UnknownReason::NumericLimit,
+                work: budget.usage(),
+            };
+        }
+    };
+    let mut wheel_bounds = Vec::with_capacity(
+        candidate.phases.len() + candidate.holds.len() + candidate.rotations.len(),
+    );
+    for (scheduled_index, scheduled) in candidate.schedule().iter().enumerate() {
+        let bound = match scheduled {
+            ScheduledPhase::Translation(translation_index, phase) => {
+                let Some(law) = candidate.heading_laws.get(*translation_index) else {
+                    return drive_rejected(DifferentialDriveVerifyFailure::UnsupportedPhase {
+                        phase: scheduled_index,
+                    });
+                };
+                match directions_match(&law.start, &law.end, limits) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return drive_rejected(DifferentialDriveVerifyFailure::UnsupportedPhase {
+                            phase: scheduled_index,
+                        });
+                    }
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                }
+                let polynomials = match phase_polynomials(
+                    &candidate.path,
+                    phase,
+                    law,
+                    &candidate.tick_scale,
+                    limits,
+                ) {
+                    Ok(value) => value,
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                };
+                let lateral = match polynomials
+                    .velocity_x
+                    .checked_mul(&Polynomial::new(alloc::vec![law.start.y.clone()]), limits)
+                    .and_then(|value| {
+                        value.checked_sub(
+                            &polynomials.velocity_y.checked_mul(
+                                &Polynomial::new(alloc::vec![law.start.x.clone()]),
+                                limits,
+                            )?,
+                            limits,
+                        )
+                    }) {
+                    Ok(value) => value,
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                };
+                if lateral
+                    .coefficients()
+                    .iter()
+                    .any(|coefficient| !coefficient.is_zero())
+                {
+                    return drive_rejected(DifferentialDriveVerifyFailure::UnsupportedPhase {
+                        phase: scheduled_index,
+                    });
+                }
+                let speed_squared =
+                    match sum_squares(&polynomials.velocity_x, &polynomials.velocity_y, limits) {
+                        Ok(value) => value,
+                        Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                    };
+                let acceleration_squared = match sum_squares(
+                    &polynomials.acceleration_x,
+                    &polynomials.acceleration_y,
+                    limits,
+                ) {
+                    Ok(value) => value,
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                };
+                let jerk_squared =
+                    match sum_squares(&polynomials.jerk_x, &polynomials.jerk_y, limits) {
+                        Ok(value) => value,
+                        Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                    };
+                let left_speed = match prove_linear_wheel_bound(
+                    &speed_squared,
+                    &drive.wheel_radius,
+                    &wheel_limits.left_speed,
+                    scheduled_index,
+                    crate::WheelSide::Left,
+                    crate::WheelQuantity::Speed,
+                    config,
+                    limits,
+                    budget,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return drive_error(error, budget),
+                };
+                let right_speed = match prove_linear_wheel_bound(
+                    &speed_squared,
+                    &drive.wheel_radius,
+                    &wheel_limits.right_speed,
+                    scheduled_index,
+                    crate::WheelSide::Right,
+                    crate::WheelQuantity::Speed,
+                    config,
+                    limits,
+                    budget,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return drive_error(error, budget),
+                };
+                let left_acceleration = match prove_linear_wheel_bound(
+                    &acceleration_squared,
+                    &drive.wheel_radius,
+                    &wheel_limits.left_acceleration,
+                    scheduled_index,
+                    crate::WheelSide::Left,
+                    crate::WheelQuantity::Acceleration,
+                    config,
+                    limits,
+                    budget,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return drive_error(error, budget),
+                };
+                let right_acceleration = match prove_linear_wheel_bound(
+                    &acceleration_squared,
+                    &drive.wheel_radius,
+                    &wheel_limits.right_acceleration,
+                    scheduled_index,
+                    crate::WheelSide::Right,
+                    crate::WheelQuantity::Acceleration,
+                    config,
+                    limits,
+                    budget,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return drive_error(error, budget),
+                };
+                let left_jerk = match prove_linear_wheel_bound(
+                    &jerk_squared,
+                    &drive.wheel_radius,
+                    &wheel_limits.left_jerk,
+                    scheduled_index,
+                    crate::WheelSide::Left,
+                    crate::WheelQuantity::Jerk,
+                    config,
+                    limits,
+                    budget,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return drive_error(error, budget),
+                };
+                let right_jerk = match prove_linear_wheel_bound(
+                    &jerk_squared,
+                    &drive.wheel_radius,
+                    &wheel_limits.right_jerk,
+                    scheduled_index,
+                    crate::WheelSide::Right,
+                    crate::WheelQuantity::Jerk,
+                    config,
+                    limits,
+                    budget,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return drive_error(error, budget),
+                };
+                crate::WheelPhaseBounds {
+                    phase: scheduled_index,
+                    left_speed_squared: left_speed,
+                    right_speed_squared: right_speed,
+                    left_acceleration_squared: left_acceleration,
+                    right_acceleration_squared: right_acceleration,
+                    left_jerk_squared: left_jerk,
+                    right_jerk_squared: right_jerk,
+                }
+            }
+            ScheduledPhase::Hold(_) => crate::WheelPhaseBounds {
+                phase: scheduled_index,
+                left_speed_squared: zero.clone(),
+                right_speed_squared: zero.clone(),
+                left_acceleration_squared: zero.clone(),
+                right_acceleration_squared: zero.clone(),
+                left_jerk_squared: zero.clone(),
+                right_jerk_squared: zero.clone(),
+            },
+            ScheduledPhase::Rotate(_, rotate) => {
+                let progress = match rotate.progress.to_power(limits) {
+                    Ok(value) => value,
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                };
+                let seconds = match rotate
+                    .duration_ticks
+                    .checked_mul(candidate.tick_scale.seconds_per_tick(), limits)
+                {
+                    Ok(value) => value,
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                };
+                let angular =
+                    match heading_law_polynomials(&rotate.heading_law, &progress, &seconds, limits)
+                    {
+                        Ok(value) => value.2,
+                        Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                    };
+                let scale = match drive.wheel_radius.checked_div(&half_track, limits) {
+                    Ok(value) => value,
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                };
+                let inverse_scale = match half_track.checked_div(&drive.wheel_radius, limits) {
+                    Ok(value) => value,
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                };
+                let scale_squared = match inverse_scale.checked_mul(&inverse_scale, limits) {
+                    Ok(value) => value,
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                };
+                let angular_limits = [
+                    (
+                        &wheel_limits.left_speed,
+                        crate::WheelSide::Left,
+                        crate::WheelQuantity::Speed,
+                    ),
+                    (
+                        &wheel_limits.right_speed,
+                        crate::WheelSide::Right,
+                        crate::WheelQuantity::Speed,
+                    ),
+                    (
+                        &wheel_limits.left_acceleration,
+                        crate::WheelSide::Left,
+                        crate::WheelQuantity::Acceleration,
+                    ),
+                    (
+                        &wheel_limits.right_acceleration,
+                        crate::WheelSide::Right,
+                        crate::WheelQuantity::Acceleration,
+                    ),
+                    (
+                        &wheel_limits.left_jerk,
+                        crate::WheelSide::Left,
+                        crate::WheelQuantity::Jerk,
+                    ),
+                    (
+                        &wheel_limits.right_jerk,
+                        crate::WheelSide::Right,
+                        crate::WheelQuantity::Jerk,
+                    ),
+                ];
+                let mut results = Vec::with_capacity(6);
+                for (limit, wheel, quantity) in angular_limits {
+                    let scaled_limit = match limit.checked_mul(&scale, limits) {
+                        Ok(value) => value,
+                        Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                    };
+                    let (numerator, denominator) = match quantity {
+                        crate::WheelQuantity::Speed => {
+                            (&angular.velocity_numerator, &angular.velocity_denominator)
+                        }
+                        crate::WheelQuantity::Acceleration => (
+                            &angular.acceleration_numerator,
+                            &angular.acceleration_denominator,
+                        ),
+                        crate::WheelQuantity::Jerk => {
+                            (&angular.jerk_numerator, &angular.jerk_denominator)
+                        }
+                    };
+                    if let Err(error) = prove_rational_upper_bound(
+                        numerator,
+                        denominator,
+                        &scaled_limit,
+                        scheduled_index,
+                        wheel_quantity(quantity),
+                        config.max_depth,
+                        limits,
+                        budget,
+                    ) {
+                        return drive_error(
+                            map_drive_proof_error(
+                                error,
+                                scheduled_index,
+                                wheel,
+                                quantity,
+                                &scale_squared,
+                                limits,
+                            ),
+                            budget,
+                        );
+                    }
+                    match limit.checked_mul(limit, limits) {
+                        Ok(value) => results.push(value),
+                        Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                    }
+                }
+                crate::WheelPhaseBounds {
+                    phase: scheduled_index,
+                    left_speed_squared: results[0].clone(),
+                    right_speed_squared: results[1].clone(),
+                    left_acceleration_squared: results[2].clone(),
+                    right_acceleration_squared: results[3].clone(),
+                    left_jerk_squared: results[4].clone(),
+                    right_jerk_squared: results[5].clone(),
+                }
+            }
+        };
+        wheel_bounds.push(bound);
+    }
+    DifferentialDriveVerifyOutcome::Certified {
+        trajectory,
+        kinematic_bounds,
+        wheel_bounds,
+    }
+}
+
+fn drive_rejected(reason: DifferentialDriveVerifyFailure) -> DifferentialDriveVerifyOutcome {
+    DifferentialDriveVerifyOutcome::Rejected { reason }
+}
+
+fn drive_unknown(reason: UnknownReason, budget: &WorkBudget) -> DifferentialDriveVerifyOutcome {
+    DifferentialDriveVerifyOutcome::Undetermined {
+        reason,
+        work: budget.usage(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::result_large_err)]
+fn prove_linear_wheel_bound(
+    magnitude_squared: &Polynomial,
+    radius: &Rational,
+    wheel_limit: &Rational,
+    phase: usize,
+    wheel: crate::WheelSide,
+    quantity: crate::WheelQuantity,
+    config: VerificationConfig,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> Result<Rational, DriveProofError> {
+    let radius_squared = radius
+        .checked_mul(radius, limits)
+        .map_err(|_| DriveProofError::Unknown(UnknownReason::NumericLimit))?;
+    let inverse_radius_squared = Rational::one(limits)
+        .and_then(|one| one.checked_div(&radius_squared, limits))
+        .map_err(|_| DriveProofError::Unknown(UnknownReason::NumericLimit))?;
+    let linear_limit = wheel_limit
+        .checked_mul(radius, limits)
+        .map_err(|_| DriveProofError::Unknown(UnknownReason::NumericLimit))?;
+    match prove_upper_bound(
+        magnitude_squared,
+        &linear_limit
+            .checked_mul(&linear_limit, limits)
+            .map_err(|_| DriveProofError::Unknown(UnknownReason::NumericLimit))?,
+        phase,
+        wheel_quantity(quantity),
+        config.max_depth,
+        limits,
+        budget,
+    ) {
+        Ok(bound) => bound
+            .checked_mul(&inverse_radius_squared, limits)
+            .map_err(|_| DriveProofError::Unknown(UnknownReason::NumericLimit)),
+        Err(error) => Err(map_drive_proof_error(
+            error,
+            phase,
+            wheel,
+            quantity,
+            &inverse_radius_squared,
+            limits,
+        )),
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
+enum DriveProofError {
+    Rejected(DifferentialDriveVerifyFailure),
+    Unknown(UnknownReason),
+}
+
+fn wheel_quantity(quantity: crate::WheelQuantity) -> KinematicQuantity {
+    match quantity {
+        crate::WheelQuantity::Speed => KinematicQuantity::LinearSpeed,
+        crate::WheelQuantity::Acceleration => KinematicQuantity::LinearAcceleration,
+        crate::WheelQuantity::Jerk => KinematicQuantity::LinearJerk,
+    }
+}
+
+fn map_drive_proof_error(
+    error: VerifyError,
+    phase: usize,
+    wheel: crate::WheelSide,
+    quantity: crate::WheelQuantity,
+    scale_squared: &Rational,
+    limits: NumericLimits,
+) -> DriveProofError {
+    match error {
+        VerifyError::Rejected(VerifyFailure::LimitViolation {
+            at,
+            value_squared,
+            limit_squared,
+            ..
+        }) => match value_squared
+            .checked_mul(scale_squared, limits)
+            .and_then(|value_squared| {
+                limit_squared
+                    .checked_mul(scale_squared, limits)
+                    .map(|limit_squared| (value_squared, limit_squared))
+            }) {
+            Ok((value_squared, limit_squared)) => {
+                DriveProofError::Rejected(DifferentialDriveVerifyFailure::WheelLimitExceeded {
+                    phase,
+                    wheel,
+                    quantity,
+                    at,
+                    value_squared,
+                    limit_squared,
+                })
+            }
+            Err(_) => DriveProofError::Unknown(UnknownReason::NumericLimit),
+        },
+        VerifyError::Rejected(reason) => {
+            DriveProofError::Rejected(DifferentialDriveVerifyFailure::Kinematics(reason))
+        }
+        VerifyError::Unknown(reason) => DriveProofError::Unknown(reason),
+    }
+}
+
+fn drive_error(error: DriveProofError, budget: &WorkBudget) -> DifferentialDriveVerifyOutcome {
+    match error {
+        DriveProofError::Unknown(reason) => DifferentialDriveVerifyOutcome::Undetermined {
+            reason,
+            work: budget.usage(),
+        },
+        DriveProofError::Rejected(reason) => DifferentialDriveVerifyOutcome::Rejected { reason },
+    }
 }
 
 /// Verifies a candidate against exact requested translational boundary states.

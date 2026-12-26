@@ -36,6 +36,10 @@ rest/heading agreement with adjacent translations. Differential-drive
 trajectory profiles, continuous wheel limits, and static curvature constraints
 remain unimplemented. The separate exact
 `DifferentialDrive::wheel_kinematics` mapping is not a trajectory verifier.
+`verify_differential_drive_trajectory` additionally proves wheel speed,
+acceleration, and jerk limits for straight fixed-heading translations and
+explicit spins. It rejects lateral motion and curved tangent-following phases
+as unsupported.
 The CLI request schema supports per-segment affine heading laws, fixed holds,
 and explicit rotations at route starts or knots. Planned-stop requests support
 constant heading and no holds.

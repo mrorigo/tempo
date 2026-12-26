@@ -20,8 +20,9 @@ planned-stop CLI supports constant heading without holds;
 the exporter rejects holds, rotations, and variable heading. Do not model differential-drive, steering, actuator,
 or physical braking behavior as if the current verifier checked it.
 `DifferentialDrive::wheel_kinematics` provides the exact axle-to-wheel
-derivative map, but the trajectory verifier does not yet certify
-differential-drive profiles or wheel limits. The `tempo` CLI provides version 1 JSON
+derivative map. `verify_differential_drive_trajectory` also proves continuous
+per-wheel magnitude limits for straight fixed-heading translation and explicit
+spins; curved tangent-following profiles are reported unsupported. The `tempo` CLI provides version 1 JSON
 commands for validation, length bounds, parameterization, planned stops,
 verification, sampling, and export. Its DTO is intentionally limited and does
 not represent the complete interchange schema in the specification. See the

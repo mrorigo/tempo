@@ -17,7 +17,10 @@ mod trajectory;
 mod units;
 mod work;
 
-pub use drive::{DerivativeTriplet, DifferentialDrive, WheelKinematics};
+pub use drive::{
+    DerivativeTriplet, DifferentialDrive, WheelKinematics, WheelLimits, WheelPhaseBounds,
+    WheelQuantity, WheelSide,
+};
 pub use export::{
     ExportCheckFailure, ExportCheckOutcome, ExportConfig, ExportFailure, ExportOutcome,
     ExportPiece, ExportRotation, PoseApproximation, check_pose_approximation, export_trajectory,
@@ -38,9 +41,10 @@ pub use scalar::{NumericLimits, Rational, ScalarError};
 pub use template::{CanonicalNodePose, EdgeTemplate, ProfileId, TemplateError};
 pub use trajectory::{
     AxisLimits, AxisQuantity, BoundaryConditions, BoundarySide, BoundaryState, CertifiedTrajectory,
-    CoordinateAxis, Direction2, HeadingLaw, HoldPhase, KinematicQuantity, MotionLimits,
-    PhaseBounds, RotatePhase, SignedLimit, StateAt, Trajectory, TrajectoryError, TranslationPhase,
-    UnknownReason, VerificationConfig, VerifyFailure, VerifyOutcome, verify_trajectory,
+    CoordinateAxis, DifferentialDriveVerifyFailure, DifferentialDriveVerifyOutcome, Direction2,
+    HeadingLaw, HoldPhase, KinematicQuantity, MotionLimits, PhaseBounds, RotatePhase, SignedLimit,
+    StateAt, Trajectory, TrajectoryError, TranslationPhase, UnknownReason, VerificationConfig,
+    VerifyFailure, VerifyOutcome, verify_differential_drive_trajectory, verify_trajectory,
     verify_trajectory_with_axis_limits, verify_trajectory_with_boundaries,
 };
 pub use units::{FrameId, LengthUnit, TickScale, UnitError};

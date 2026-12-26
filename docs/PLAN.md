@@ -48,7 +48,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 2 — trajectory representation and independent verifier
 
-**Status:** Partial. Exact sampling and continuous linear/angular magnitude plus signed world-axis checks support holonomic translation with constant or affine rational heading laws. Explicit fixed holds and rest-to-rest in-place rotations are verified at route endpoints and knots; angular limits are proved continuously for rotations. The version 1 CLI carries affine heading laws, fixed holds, and explicit rotations through parameterize, verify, and sample. An exact differential-drive axle-to-wheel derivative mapping is implemented and checked against forward, reverse, and spin references. Differential-drive trajectory profiles, continuous wheel-limit verification, and certificate records remain open.
+**Status:** Partial. Exact sampling and continuous linear/angular magnitude plus signed world-axis checks support holonomic translation with constant or affine rational heading laws. Explicit fixed holds and rest-to-rest in-place rotations are verified at route endpoints and knots; angular limits are proved continuously for rotations. The version 1 CLI carries affine heading laws, fixed holds, and explicit rotations through parameterize, verify, and sample. Continuous wheel limits now cover straight fixed-heading translation and explicit spins through a separate Rust verifier. Curved differential-drive tangent profiles, signed longitudinal bounds, asymmetric wheel intervals, CLI differential-drive verification, and certificate records remain open.
 
 **Scope**
 
