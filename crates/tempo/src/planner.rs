@@ -337,10 +337,11 @@ pub fn uniformly_dilate_candidate(
             })
         })
         .collect::<Result<Vec<_>, crate::ScalarError>>()?;
-    Ok(Trajectory::new_with_heading_laws(
+    Ok(Trajectory::new_with_phases(
         candidate.path().clone(),
         candidate.heading().clone(),
         candidate.heading_laws().to_vec(),
+        candidate.holds().to_vec(),
         candidate.tick_scale().clone(),
         phases,
     ))
@@ -373,14 +374,10 @@ pub fn dilate_rest_phase_block(
     if factor == 0 {
         return Err(FlyThroughError::InvalidDilation);
     }
-    let mut block_start = Rational::zero(limits)?;
-    for phase in &source.phases()[..first_phase] {
-        block_start = block_start.checked_add(&phase.duration_ticks, limits)?;
-    }
-    let mut block_end = block_start.clone();
-    for phase in &source.phases()[first_phase..=last_phase] {
-        block_end = block_end.checked_add(&phase.duration_ticks, limits)?;
-    }
+    let block_start = source.translation_start_ticks(first_phase, limits)?;
+    let block_end = source
+        .translation_start_ticks(last_phase, limits)?
+        .checked_add(&source.phases()[last_phase].duration_ticks, limits)?;
     let start_state = source.sample(&block_start, limits)?;
     let end_state = source.sample(&block_end, limits)?;
     if !state_at_rest(&start_state) || !state_at_rest(&end_state) {
@@ -404,10 +401,11 @@ pub fn dilate_rest_phase_block(
             })
         })
         .collect::<Result<Vec<_>, crate::ScalarError>>()?;
-    Ok(Trajectory::new_with_heading_laws(
+    Ok(Trajectory::new_with_phases(
         source.path().clone(),
         source.heading().clone(),
         source.heading_laws().to_vec(),
+        source.holds().to_vec(),
         source.tick_scale().clone(),
         phases,
     ))

@@ -172,6 +172,17 @@ pub struct HeadingLaw {
     pub end: Direction2,
 }
 
+/// Explicit stationary occupancy at a path endpoint or segment knot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HoldPhase {
+    /// Path knot where the hold occurs; `None` is the route start.
+    pub after_segment: Option<usize>,
+    /// Positive duration measured in the trajectory's ticks.
+    pub duration_ticks: Rational,
+    /// Constant nonzero rational heading during the hold.
+    pub heading: Direction2,
+}
+
 impl HeadingLaw {
     /// Creates a constant direction law.
     #[must_use]
@@ -218,6 +229,7 @@ pub struct Trajectory {
     tick_scale: TickScale,
     phases: Vec<TranslationPhase>,
     heading_laws: Vec<HeadingLaw>,
+    holds: Vec<HoldPhase>,
 }
 
 impl Trajectory {
@@ -233,7 +245,7 @@ impl Trajectory {
         phases: Vec<TranslationPhase>,
     ) -> Self {
         let heading_laws = alloc::vec![HeadingLaw::constant(heading.clone()); phases.len()];
-        Self::new_with_heading_laws(path, heading, heading_laws, tick_scale, phases)
+        Self::new_with_phases(path, heading, heading_laws, Vec::new(), tick_scale, phases)
     }
 
     /// Creates a candidate with one affine heading law for each phase.
@@ -259,12 +271,40 @@ impl Trajectory {
         tick_scale: TickScale,
         phases: Vec<TranslationPhase>,
     ) -> Self {
+        Self::new_with_phases(path, heading, heading_laws, Vec::new(), tick_scale, phases)
+    }
+
+    /// Creates a candidate with affine headings and explicit stationary holds.
+    ///
+    /// A hold with `after_segment: None` occupies the route start. A hold with
+    /// `Some(i)` occupies the knot after segment `i`; each knot may have at most
+    /// one hold. Holds are explicit and preserve their fixed duration during
+    /// movement dilation.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Original ordered path geometry.
+    /// * `heading` - Initial reference direction.
+    /// * `heading_laws` - One affine direction law per translation phase.
+    /// * `holds` - Explicit stationary intervals at path knots.
+    /// * `tick_scale` - Exact physical duration represented by one tick.
+    /// * `phases` - Ordered translation progress laws and durations.
+    #[must_use]
+    pub fn new_with_phases(
+        path: Path,
+        heading: Direction2,
+        heading_laws: Vec<HeadingLaw>,
+        holds: Vec<HoldPhase>,
+        tick_scale: TickScale,
+        phases: Vec<TranslationPhase>,
+    ) -> Self {
         Self {
             path,
             heading,
             tick_scale,
             phases,
             heading_laws,
+            holds,
         }
     }
 
@@ -301,12 +341,24 @@ impl Trajectory {
         &self.heading_laws
     }
 
+    /// Returns explicit stationary holds in their supplied order.
+    #[must_use]
+    pub fn holds(&self) -> &[HoldPhase] {
+        &self.holds
+    }
+
     /// Returns whether every phase uses the stored constant reference heading.
     #[must_use]
     pub fn has_constant_heading(&self) -> bool {
         self.heading_laws
             .iter()
             .all(|law| law.start == self.heading && law.end == self.heading)
+    }
+
+    /// Returns whether the trajectory contains explicit stationary holds.
+    #[must_use]
+    pub fn has_holds(&self) -> bool {
+        !self.holds.is_empty()
     }
 
     /// Returns the exact total duration in ticks.
@@ -320,7 +372,112 @@ impl Trajectory {
             .try_fold(Rational::zero(limits)?, |sum, phase| {
                 sum.checked_add(&phase.duration_ticks, limits)
                     .map_err(TrajectoryError::Scalar)
-            })
+            })?
+            .checked_add(
+                &self
+                    .holds
+                    .iter()
+                    .try_fold(Rational::zero(limits)?, |sum, hold| {
+                        sum.checked_add(&hold.duration_ticks, limits)
+                            .map_err(TrajectoryError::Scalar)
+                    })?,
+                limits,
+            )
+            .map_err(TrajectoryError::Scalar)
+    }
+
+    /// Returns the start tick of one translation phase, including earlier holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrajectoryError::InvalidProgress`] for an out-of-range phase
+    /// index or a scalar arithmetic error when the accumulated time exceeds
+    /// `limits`.
+    pub fn translation_start_ticks(
+        &self,
+        phase_index: usize,
+        limits: NumericLimits,
+    ) -> Result<Rational, TrajectoryError> {
+        if phase_index >= self.phases.len() {
+            return Err(TrajectoryError::InvalidProgress);
+        }
+        let mut start = Rational::zero(limits)?;
+        for hold in self
+            .holds
+            .iter()
+            .filter(|hold| hold.after_segment.is_none())
+        {
+            start = start.checked_add(&hold.duration_ticks, limits)?;
+        }
+        for (index, phase) in self.phases.iter().enumerate() {
+            if index == phase_index {
+                return Ok(start);
+            }
+            start = start.checked_add(&phase.duration_ticks, limits)?;
+            for hold in self
+                .holds
+                .iter()
+                .filter(|hold| hold.after_segment == Some(index))
+            {
+                start = start.checked_add(&hold.duration_ticks, limits)?;
+            }
+        }
+        Err(TrajectoryError::InvalidProgress)
+    }
+
+    fn schedule(&self) -> Vec<ScheduledPhase<'_>> {
+        let mut schedule = Vec::with_capacity(self.phases.len() + self.holds.len());
+        schedule.extend(
+            self.holds
+                .iter()
+                .filter(|hold| hold.after_segment.is_none())
+                .map(ScheduledPhase::Hold),
+        );
+        for (index, phase) in self.phases.iter().enumerate() {
+            schedule.push(ScheduledPhase::Translation(index, phase));
+            schedule.extend(
+                self.holds
+                    .iter()
+                    .filter(|hold| hold.after_segment == Some(index))
+                    .map(ScheduledPhase::Hold),
+            );
+        }
+        schedule
+    }
+
+    fn hold_location(
+        &self,
+        after_segment: Option<usize>,
+        limits: NumericLimits,
+    ) -> Result<(usize, Rational, Point2), TrajectoryError> {
+        let (segment_index, at_end) = match after_segment {
+            Some(index) => (index, true),
+            None => (0, false),
+        };
+        let segment = self
+            .path
+            .segments()
+            .get(segment_index)
+            .ok_or(TrajectoryError::InvalidHold)?;
+        let point = if at_end {
+            segment
+                .controls()
+                .last()
+                .cloned()
+                .ok_or(TrajectoryError::InvalidHold)?
+        } else {
+            segment
+                .controls()
+                .first()
+                .cloned()
+                .ok_or(TrajectoryError::InvalidHold)?
+        };
+        let progress = if at_end {
+            Rational::one(limits)?
+        } else {
+            Rational::zero(limits)?
+        };
+        Ok((segment_index, progress, point))
     }
 
     /// Samples exact position and translation derivatives at a tick time.
@@ -361,58 +518,90 @@ impl Trajectory {
         if at_ticks < &Rational::zero(limits)? || at_ticks > &total {
             return Err(TrajectoryError::TimeOutOfRange);
         }
+        let schedule = self.schedule();
         let mut start = Rational::zero(limits)?;
-        let mut selected = None;
-        for (index, phase) in self.phases.iter().enumerate() {
-            let end = start.checked_add(&phase.duration_ticks, limits)?;
-            if at_ticks < &end
-                || (at_ticks == &end
-                    && (side == BoundarySide::Left || index + 1 == self.phases.len()))
-            {
-                selected = Some((index, phase, start));
-                break;
+        for (phase_index, scheduled) in schedule.iter().enumerate() {
+            let duration = scheduled.duration_ticks();
+            let end = start.checked_add(duration, limits)?;
+            let is_last = phase_index + 1 == schedule.len();
+            if at_ticks < &end || (at_ticks == &end && (side == BoundarySide::Left || is_last)) {
+                if duration <= &Rational::zero(limits)? {
+                    return Err(TrajectoryError::NonPositiveDuration);
+                }
+                let local = at_ticks.checked_sub(&start, limits)?;
+                let x = local.checked_div(duration, limits)?;
+                return match scheduled {
+                    ScheduledPhase::Translation(translation_index, phase) => {
+                        let heading_law = self
+                            .heading_laws
+                            .get(*translation_index)
+                            .ok_or(TrajectoryError::InvalidHeadingLaw)?;
+                        let polynomials = phase_polynomials(
+                            &self.path,
+                            phase,
+                            heading_law,
+                            &self.tick_scale,
+                            limits,
+                        )?;
+                        Ok(StateAt {
+                            at_ticks: at_ticks.clone(),
+                            phase_index,
+                            segment: phase.segment,
+                            is_hold: false,
+                            progress: phase.progress.evaluate(&x, limits)?,
+                            position: Point2::new(
+                                polynomials.position_x.evaluate(&x, limits)?,
+                                polynomials.position_y.evaluate(&x, limits)?,
+                            ),
+                            velocity_x: polynomials.velocity_x.evaluate(&x, limits)?,
+                            velocity_y: polynomials.velocity_y.evaluate(&x, limits)?,
+                            acceleration_x: polynomials.acceleration_x.evaluate(&x, limits)?,
+                            acceleration_y: polynomials.acceleration_y.evaluate(&x, limits)?,
+                            jerk_x: polynomials.jerk_x.evaluate(&x, limits)?,
+                            jerk_y: polynomials.jerk_y.evaluate(&x, limits)?,
+                            angular_velocity: polynomials.angular.velocity_at(&x, limits)?,
+                            angular_acceleration: polynomials
+                                .angular
+                                .acceleration_at(&x, limits)?,
+                            angular_jerk: polynomials.angular.jerk_at(&x, limits)?,
+                            heading: Direction2::new(
+                                polynomials.heading_x.evaluate(&x, limits)?,
+                                polynomials.heading_y.evaluate(&x, limits)?,
+                            )?,
+                        })
+                    }
+                    ScheduledPhase::Hold(hold) => {
+                        let (segment, progress, position) =
+                            self.hold_location(hold.after_segment, limits)?;
+                        let zero = Rational::zero(limits)?;
+                        Ok(StateAt {
+                            at_ticks: at_ticks.clone(),
+                            phase_index,
+                            segment,
+                            is_hold: true,
+                            progress,
+                            position,
+                            velocity_x: zero.clone(),
+                            velocity_y: zero.clone(),
+                            acceleration_x: zero.clone(),
+                            acceleration_y: zero.clone(),
+                            jerk_x: zero.clone(),
+                            jerk_y: zero.clone(),
+                            angular_velocity: zero.clone(),
+                            angular_acceleration: zero.clone(),
+                            angular_jerk: zero,
+                            heading: hold.heading.clone(),
+                        })
+                    }
+                };
             }
             start = end;
         }
-        let (phase_index, phase, start) = selected.ok_or(TrajectoryError::TimeOutOfRange)?;
-        if phase.duration_ticks <= Rational::zero(limits)? {
-            return Err(TrajectoryError::NonPositiveDuration);
-        }
-        let local = at_ticks.checked_sub(&start, limits)?;
-        let x = local.checked_div(&phase.duration_ticks, limits)?;
-        let heading_law = self
-            .heading_laws
-            .get(phase_index)
-            .ok_or(TrajectoryError::InvalidHeadingLaw)?;
-        let polynomials =
-            phase_polynomials(&self.path, phase, heading_law, &self.tick_scale, limits)?;
-        Ok(StateAt {
-            at_ticks: at_ticks.clone(),
-            phase_index,
-            segment: phase.segment,
-            progress: phase.progress.evaluate(&x, limits)?,
-            position: Point2::new(
-                polynomials.position_x.evaluate(&x, limits)?,
-                polynomials.position_y.evaluate(&x, limits)?,
-            ),
-            velocity_x: polynomials.velocity_x.evaluate(&x, limits)?,
-            velocity_y: polynomials.velocity_y.evaluate(&x, limits)?,
-            acceleration_x: polynomials.acceleration_x.evaluate(&x, limits)?,
-            acceleration_y: polynomials.acceleration_y.evaluate(&x, limits)?,
-            jerk_x: polynomials.jerk_x.evaluate(&x, limits)?,
-            jerk_y: polynomials.jerk_y.evaluate(&x, limits)?,
-            angular_velocity: polynomials.angular.velocity_at(&x, limits)?,
-            angular_acceleration: polynomials.angular.acceleration_at(&x, limits)?,
-            angular_jerk: polynomials.angular.jerk_at(&x, limits)?,
-            heading: Direction2::new(
-                polynomials.heading_x.evaluate(&x, limits)?,
-                polynomials.heading_y.evaluate(&x, limits)?,
-            )?,
-        })
+        Err(TrajectoryError::TimeOutOfRange)
     }
 }
 
-/// An exact sampled translation state.
+/// An exact sampled trajectory state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StateAt {
     /// Requested local time in ticks.
@@ -421,6 +610,8 @@ pub struct StateAt {
     pub phase_index: usize,
     /// Original path segment index.
     pub segment: usize,
+    /// Whether this sample lies in an explicit stationary hold.
+    pub is_hold: bool,
     /// Segment progress parameter.
     pub progress: Rational,
     /// Exact planar position.
@@ -445,6 +636,20 @@ pub struct StateAt {
     pub angular_jerk: Rational,
     /// Nonzero rational direction vector at the requested time.
     pub heading: Direction2,
+}
+
+enum ScheduledPhase<'a> {
+    Translation(usize, &'a TranslationPhase),
+    Hold(&'a HoldPhase),
+}
+
+impl ScheduledPhase<'_> {
+    fn duration_ticks(&self) -> &Rational {
+        match self {
+            Self::Translation(_, phase) => &phase.duration_ticks,
+            Self::Hold(phase) => &phase.duration_ticks,
+        }
+    }
 }
 
 /// Exact planar translational velocity and acceleration at a boundary.
@@ -539,10 +744,10 @@ pub enum VerifyOutcome {
     },
 }
 
-/// Conservative squared magnitude bounds for a verified translation phase.
+/// Conservative squared magnitude bounds for a verified scheduled phase.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PhaseBounds {
-    /// Phase index.
+    /// Scheduled phase index, including explicit holds.
     pub phase: usize,
     /// Upper bound for linear speed squared.
     pub speed_squared: Rational,
@@ -643,6 +848,8 @@ pub enum TrajectoryError {
     ZeroDirection,
     /// Heading interpolation crosses the zero direction or is missing.
     InvalidHeadingLaw,
+    /// Hold location, duration, or knot authorization is invalid.
+    InvalidHold,
     /// A mandatory positive magnitude limit is zero or negative.
     NonPositiveLimit,
     /// Differential-drive track width or wheel radius is zero or negative.
@@ -1349,6 +1556,7 @@ fn verify_inner(
         });
         verified_phases.push(polynomials);
     }
+    validate_holds(candidate, &verified_phases, limits)?;
     let first = verified_phases
         .first()
         .ok_or(VerifyError::Rejected(VerifyFailure::PathCoverage))?;
@@ -1382,7 +1590,120 @@ fn verify_inner(
             )));
         }
     }
-    Ok(bounds)
+    let mut scheduled_bounds = Vec::with_capacity(candidate.phases.len() + candidate.holds.len());
+    for (phase_index, scheduled) in candidate.schedule().iter().enumerate() {
+        match scheduled {
+            ScheduledPhase::Translation(translation_index, _) => {
+                let mut bound = bounds
+                    .get(*translation_index)
+                    .cloned()
+                    .ok_or(VerifyError::Rejected(VerifyFailure::PathCoverage))?;
+                bound.phase = phase_index;
+                scheduled_bounds.push(bound);
+            }
+            ScheduledPhase::Hold(_) => scheduled_bounds.push(PhaseBounds {
+                phase: phase_index,
+                speed_squared: zero.clone(),
+                acceleration_squared: zero.clone(),
+                jerk_squared: zero.clone(),
+                angular_speed_squared: zero.clone(),
+                angular_acceleration_squared: zero.clone(),
+                angular_jerk_squared: zero.clone(),
+            }),
+        }
+    }
+    Ok(scheduled_bounds)
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_holds(
+    candidate: &Trajectory,
+    phases: &[PhasePolynomials],
+    limits: NumericLimits,
+) -> Result<(), VerifyError> {
+    let zero =
+        Rational::zero(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let one =
+        Rational::one(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let mut previous_slot = None;
+    for hold in &candidate.holds {
+        let slot = match hold.after_segment {
+            None => 0,
+            Some(index) if index < phases.len() => index + 1,
+            Some(_) => return Err(invalid_hold()),
+        };
+        if previous_slot.is_some_and(|previous| previous >= slot)
+            || hold.duration_ticks <= zero
+            || (hold.heading.x.is_zero() && hold.heading.y.is_zero())
+        {
+            return Err(invalid_hold());
+        }
+        previous_slot = Some(slot);
+
+        let (segment_index, progress, point) = candidate
+            .hold_location(hold.after_segment, limits)
+            .map_err(|_| invalid_hold())?;
+        let _ = (segment_index, progress);
+        let mut endpoints = Vec::with_capacity(2);
+        if let Some(after_segment) = hold.after_segment {
+            endpoints.push((phases.get(after_segment).ok_or_else(invalid_hold)?, &one));
+            if let Some(next) = phases.get(after_segment + 1) {
+                endpoints.push((next, &zero));
+            }
+        } else if let Some(first) = phases.first() {
+            endpoints.push((first, &zero));
+        }
+        for (phase, at) in endpoints {
+            if !phase_is_rest_at(phase, at, limits)
+                .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+                || phase
+                    .position_x
+                    .evaluate(at, limits)
+                    .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+                    != point.x
+                || phase
+                    .position_y
+                    .evaluate(at, limits)
+                    .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+                    != point.y
+                || !phase_heading_matches(phase, at, &hold.heading, limits)
+                    .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+            {
+                return Err(invalid_hold());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn invalid_hold() -> VerifyError {
+    VerifyError::Rejected(VerifyFailure::Structural(TrajectoryError::InvalidHold))
+}
+
+fn phase_is_rest_at(
+    phase: &PhasePolynomials,
+    at: &Rational,
+    limits: NumericLimits,
+) -> Result<bool, TrajectoryError> {
+    Ok(phase.velocity_x.evaluate(at, limits)?.is_zero()
+        && phase.velocity_y.evaluate(at, limits)?.is_zero()
+        && phase.acceleration_x.evaluate(at, limits)?.is_zero()
+        && phase.acceleration_y.evaluate(at, limits)?.is_zero()
+        && phase.angular.velocity_at(at, limits)?.is_zero()
+        && phase.angular.acceleration_at(at, limits)?.is_zero())
+}
+
+fn phase_heading_matches(
+    phase: &PhasePolynomials,
+    at: &Rational,
+    heading: &Direction2,
+    limits: NumericLimits,
+) -> Result<bool, TrajectoryError> {
+    let direction = Direction2::new(
+        phase.heading_x.evaluate(at, limits)?,
+        phase.heading_y.evaluate(at, limits)?,
+    )?;
+    directions_match(&direction, heading, limits)
 }
 
 fn matches_boundary(

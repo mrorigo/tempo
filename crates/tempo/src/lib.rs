@@ -38,9 +38,9 @@ pub use scalar::{NumericLimits, Rational, ScalarError};
 pub use template::{CanonicalNodePose, EdgeTemplate, ProfileId, TemplateError};
 pub use trajectory::{
     AxisLimits, AxisQuantity, BoundaryConditions, BoundarySide, BoundaryState, CertifiedTrajectory,
-    CoordinateAxis, Direction2, HeadingLaw, KinematicQuantity, MotionLimits, PhaseBounds,
-    SignedLimit, StateAt, Trajectory, TrajectoryError, TranslationPhase, UnknownReason,
-    VerificationConfig, VerifyFailure, VerifyOutcome, verify_trajectory,
+    CoordinateAxis, Direction2, HeadingLaw, HoldPhase, KinematicQuantity, MotionLimits,
+    PhaseBounds, SignedLimit, StateAt, Trajectory, TrajectoryError, TranslationPhase,
+    UnknownReason, VerificationConfig, VerifyFailure, VerifyOutcome, verify_trajectory,
     verify_trajectory_with_axis_limits, verify_trajectory_with_boundaries,
 };
 pub use units::{FrameId, LengthUnit, TickScale, UnitError};

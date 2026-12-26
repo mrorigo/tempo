@@ -29,9 +29,10 @@ polynomial inequalities over the full phase interval. Rational-time witnesses
 can reject a candidate; incomplete proof work returns `Undetermined`.
 
 The current verifier accepts holonomic translation with constant or affine
-heading laws whose direction interpolation never crosses zero. Differential
-drive trajectory profiles, spin/hold phases, continuous wheel limits, and
-static curvature constraints remain unimplemented. The separate exact
+heading laws whose direction interpolation never crosses zero, plus explicit
+stationary holds at route endpoints or knots where adjacent translation is at
+rest. Differential-drive trajectory profiles, in-place rotations, continuous
+wheel limits, and static curvature constraints remain unimplemented. The separate exact
 `DifferentialDrive::wheel_kinematics` mapping is not a trajectory verifier.
 The CLI request schema supports per-segment affine heading laws. Planned-stop
 requests and export still support constant heading only.

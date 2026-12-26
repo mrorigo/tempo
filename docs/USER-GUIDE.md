@@ -31,9 +31,11 @@ re-verification.
 
 The verifier proves translational magnitude limits, angular magnitude limits,
 and optional signed world-axis velocity, acceleration, and jerk intervals for
-the supported holonomic heading laws. It does not implement differential-drive
-trajectory verification, in-place turns, holds, continuous wheel limits, static
-curvature checks, collision checking, actuator dynamics, or physical braking.
+the supported holonomic heading laws. The Rust API also verifies explicit
+stationary holds at route endpoints or knots when adjacent translation is at
+rest. It does not implement differential-drive trajectory verification,
+in-place turns, continuous wheel limits, static curvature checks, collision
+checking, actuator dynamics, or physical braking.
 The exact differential-drive wheel mapping is available as a standalone
 kinematics primitive. Arc-length bounds are diagnostics and are not used as the
 authoritative time law.

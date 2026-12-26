@@ -1,10 +1,11 @@
 use num_bigint::BigInt;
 use tempo::{
-    BoundarySide, Direction2, DurationRequest, GenerateRequest, GenerationOutcome, MotionLimits,
+    BernsteinPolynomial, BoundarySide, Direction2, DurationRequest, ExportConfig, ExportFailure,
+    ExportOutcome, GenerateRequest, GenerationOutcome, HeadingLaw, HoldPhase, MotionLimits,
     NumericLimits, Path, PathLocation, Point2, Rational, Segment, StopOutcome, StopRequest,
-    TickScale, VerificationConfig, VerifyOutcome, WorkBudget, dilate_rest_phase_block,
-    flythrough_candidate, flythrough_line_candidate, parameterize, plan_stop,
-    uniformly_dilate_candidate, verify_trajectory,
+    TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome, WorkBudget,
+    dilate_rest_phase_block, export_trajectory, flythrough_candidate, flythrough_line_candidate,
+    parameterize, plan_stop, uniformly_dilate_candidate, verify_trajectory,
 };
 
 fn limits() -> NumericLimits {
@@ -42,6 +43,10 @@ fn request(duration: DurationRequest) -> GenerateRequest {
     }
 }
 
+fn rest_progress() -> BernsteinPolynomial {
+    BernsteinPolynomial::new(vec![q(0, 1), q(0, 1), q(0, 1), q(1, 1), q(1, 1), q(1, 1)])
+}
+
 #[test]
 fn exact_duration_candidate_is_independently_certified() {
     let request = request(DurationRequest::ExactTicks { ticks: 10 });
@@ -54,6 +59,105 @@ fn exact_duration_candidate_is_independently_certified() {
             ..
         }
     ));
+}
+
+#[test]
+fn explicit_knot_hold_is_sampled_verified_and_keeps_fixed_duration_when_dilated() {
+    let path = Path::new(
+        vec![
+            Segment::Line([
+                Point2::new(q(0, 1), q(0, 1)),
+                Point2::new(q(10, 1), q(0, 1)),
+            ]),
+            Segment::Line([
+                Point2::new(q(10, 1), q(0, 1)),
+                Point2::new(q(20, 1), q(0, 1)),
+            ]),
+        ],
+        limits(),
+    )
+    .expect("two connected route segments");
+    let heading = Direction2::new(q(1, 1), q(0, 1)).expect("heading");
+    let candidate = Trajectory::new_with_phases(
+        path,
+        heading.clone(),
+        vec![
+            HeadingLaw::constant(heading.clone()),
+            HeadingLaw::constant(heading.clone()),
+        ],
+        vec![HoldPhase {
+            after_segment: Some(0),
+            duration_ticks: q(3, 1),
+            heading,
+        }],
+        TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
+        vec![
+            TranslationPhase {
+                segment: 0,
+                progress: rest_progress(),
+                duration_ticks: q(2, 1),
+            },
+            TranslationPhase {
+                segment: 1,
+                progress: rest_progress(),
+                duration_ticks: q(2, 1),
+            },
+        ],
+    );
+    assert_eq!(
+        candidate.duration_ticks(limits()).expect("duration"),
+        q(7, 1)
+    );
+    let hold_state = candidate.sample(&q(3, 1), limits()).expect("hold sample");
+    assert!(hold_state.is_hold);
+    assert_eq!(hold_state.phase_index, 1);
+    assert_eq!(hold_state.position.x, q(10, 1));
+    assert_eq!(hold_state.velocity_x, q(0, 1));
+
+    let mut motion = request(DurationRequest::ExactTicks { ticks: 10 }).limits;
+    motion.linear_speed = q(10, 1);
+    motion.linear_acceleration = q(20, 1);
+    motion.linear_jerk = q(100, 1);
+    let mut budget = WorkBudget::new(0, 200_000, 0, 0);
+    let verified = verify_trajectory(
+        &candidate,
+        &motion,
+        VerificationConfig { max_depth: 24 },
+        limits(),
+        &mut budget,
+    );
+    let certified = match verified {
+        VerifyOutcome::Certified { trajectory, bounds } => {
+            assert_eq!(bounds.len(), 3);
+            assert_eq!(bounds[1].phase, 1);
+            assert_eq!(bounds[1].speed_squared, q(0, 1));
+            trajectory
+        }
+        other => panic!("expected explicit hold to certify, got {other:?}"),
+    };
+    let export = export_trajectory(
+        &certified,
+        &ExportConfig {
+            max_position_error: q(1, 100),
+            max_angle_error: q(1, 100),
+            max_pieces: 64,
+            chart_resolution: 64,
+            max_depth: 12,
+        },
+        limits(),
+        &mut WorkBudget::new(0, 100_000, 0, 0),
+    );
+    assert!(matches!(
+        export,
+        ExportOutcome::Uncertified(ExportFailure::UnsupportedHoldPhase)
+    ));
+
+    let dilated = uniformly_dilate_candidate(&candidate, 2, limits()).expect("dilate motion");
+    assert_eq!(
+        dilated.duration_ticks(limits()).expect("dilated duration"),
+        q(11, 1)
+    );
+    assert_eq!(dilated.holds()[0].duration_ticks, q(3, 1));
 }
 
 #[test]

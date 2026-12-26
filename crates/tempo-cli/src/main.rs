@@ -536,6 +536,7 @@ fn run() -> Result<(), (u8, String)> {
                     "at_ticks": state.at_ticks.canonical_string(),
                     "phase": state.phase_index.to_string(),
                     "segment": state.segment.to_string(),
+                                "is_hold": state.is_hold,
                     "progress": state.progress.canonical_string(),
                     "position": [state.position.x.canonical_string(), state.position.y.canonical_string()],
                     "velocity": [state.velocity_x.canonical_string(), state.velocity_y.canonical_string()],

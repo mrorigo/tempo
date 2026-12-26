@@ -66,7 +66,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 3 — conservative rest-to-rest generation
 
-**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. The strict limited version 1 CLI supports `validate`, `length`, `parameterize`, `stop`, `verify`, `sample`, signed axis limits, numeric bit limits, and affine heading laws for parameterize/verify/sample. Planned stop remains constant-heading-only. Schema-complete interchange, explicit holds/turns, proven-infeasible witnesses, and duration fitting with fixed holds remain absent.
+**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. Core trajectories support fixed-duration holds at path knots with rest and heading continuity checks. The strict limited version 1 CLI supports `validate`, `length`, `parameterize`, `stop`, `verify`, `sample`, signed axis limits, numeric bit limits, and affine heading laws for parameterize/verify/sample; hold DTOs are still absent. Planned stop remains constant-heading-only. Schema-complete interchange, explicit turns, proven-infeasible witnesses, and duration fitting with fixed holds remain absent.
 
 **Scope**
 

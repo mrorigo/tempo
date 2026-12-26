@@ -82,6 +82,8 @@ pub enum ExportOutcome {
 pub enum ExportFailure {
     /// The exporter supports only a constant rational heading per trajectory.
     UnsupportedHeadingLaw,
+    /// The exporter does not yet include stationary hold intervals.
+    UnsupportedHoldPhase,
     /// No rational chart grid point met the requested angle error.
     AngularTolerance,
     /// Position tolerance remained unresolved at the depth limit.
@@ -110,6 +112,8 @@ pub enum ExportCheckFailure {
     SourceMismatch,
     /// The checker does not support a variable source heading.
     UnsupportedHeadingLaw,
+    /// The checker does not yet include stationary hold intervals.
+    UnsupportedHoldPhase,
     /// Piece times do not cover the source domain contiguously.
     TimeCoverage,
     /// Piece endpoint position or rotation is discontinuous.
@@ -174,6 +178,11 @@ fn check_export_inner(
     if !source.has_constant_heading() {
         return Err(CheckError::Rejected(
             ExportCheckFailure::UnsupportedHeadingLaw,
+        ));
+    }
+    if source.has_holds() {
+        return Err(CheckError::Rejected(
+            ExportCheckFailure::UnsupportedHoldPhase,
         ));
     }
     if approximation.source != *source {
@@ -429,6 +438,11 @@ fn export_inner(
     if !source.has_constant_heading() {
         return Err(ExportError::Uncertified(
             ExportFailure::UnsupportedHeadingLaw,
+        ));
+    }
+    if source.has_holds() {
+        return Err(ExportError::Uncertified(
+            ExportFailure::UnsupportedHoldPhase,
         ));
     }
     if config.max_pieces == 0 || config.chart_resolution == 0 {
