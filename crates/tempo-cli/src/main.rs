@@ -32,6 +32,8 @@ struct RequestDto {
     path: Vec<SegmentDto>,
     limits: LimitsDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    numeric_limits: Option<NumericLimitsDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     axis_limits: Option<AxisLimitsDto>,
     timing: TimingDto,
     budget: BudgetDto,
@@ -59,6 +61,17 @@ struct LimitsDto {
     angular_speed: Rat,
     angular_acceleration: Rat,
     angular_jerk: Rat,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct NumericLimitsDto {
+    #[serde(with = "u64_string")]
+    max_input_component_bits: u64,
+    #[serde(with = "u64_string")]
+    max_intermediate_component_bits: u64,
+    #[serde(with = "u64_string")]
+    max_raw_component_bits: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -310,7 +323,7 @@ fn run() -> Result<(), (u8, String)> {
             let request = read_json::<RequestDto>(&first)?;
             validate_budget(request.budget)?;
             let (path, _, _) = build_geometry(&request)?;
-            let limits = NumericLimits::spec_default();
+            let limits = request_numeric_limits(&request)?;
             let tolerance = Rational::new(BigInt::from(1), BigInt::from(1000), limits)
                 .map_err(|error| model_error(format!("{error:?}")))?;
             let mut budget = make_budget(request.budget);
@@ -729,7 +742,7 @@ fn build_request(dto: &RequestDto) -> Result<GenerateRequest, (u8, String)> {
             "differential-drive requests are not supported by this build",
         ));
     }
-    let limits = NumericLimits::spec_default();
+    let limits = request_numeric_limits(dto)?;
     if let Some(axis_limits) = &dto.axis_limits {
         let _ = build_axis_limits(axis_limits, limits)?;
     }
@@ -802,7 +815,7 @@ fn build_geometry(dto: &RequestDto) -> Result<(Path, Direction2, TickScale), (u8
             "path must contain between 1 and {MAX_PATH_SEGMENTS} segments"
         )));
     }
-    let limits = NumericLimits::spec_default();
+    let limits = request_numeric_limits(dto)?;
     let segments = dto
         .path
         .iter()
@@ -974,6 +987,23 @@ fn build_axis_limits(
         jerk_x: parse(&dto.jerk_x)?,
         jerk_y: parse(&dto.jerk_y)?,
     })
+}
+
+fn request_numeric_limits(dto: &RequestDto) -> Result<NumericLimits, (u8, String)> {
+    let Some(configured) = dto.numeric_limits else {
+        return Ok(NumericLimits::spec_default());
+    };
+    let convert = |value: u64| {
+        u16::try_from(value).map_err(|_| model_error("numeric bit limits must fit in u16"))
+    };
+    let limits = NumericLimits {
+        max_input_component_bits: convert(configured.max_input_component_bits)?,
+        max_intermediate_component_bits: convert(configured.max_intermediate_component_bits)?,
+        max_raw_component_bits: convert(configured.max_raw_component_bits)?,
+    };
+    Rational::zero(limits)
+        .map_err(|error| model_error(format!("invalid numeric limits: {error:?}")))?;
+    Ok(limits)
 }
 
 fn rest_boundaries(limits: NumericLimits) -> Result<BoundaryConditions, (u8, String)> {

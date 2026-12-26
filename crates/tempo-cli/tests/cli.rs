@@ -292,3 +292,45 @@ fn cli_parameterization_enforces_optional_signed_axis_limits() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("AxisLimitViolation"));
     let _ = fs::remove_file(request_path);
 }
+
+#[test]
+fn cli_accepts_and_validates_configured_numeric_limits() {
+    let request_path = fixture_path("numeric-request");
+    let mut request: serde_json::Value =
+        serde_json::from_str(request_json()).expect("parse request fixture");
+    request["numeric_limits"] = serde_json::json!({
+        "max_input_component_bits": "8",
+        "max_intermediate_component_bits": "64",
+        "max_raw_component_bits": "128"
+    });
+    fs::write(
+        &request_path,
+        serde_json::to_vec(&request).expect("serialize numeric request"),
+    )
+    .expect("write numeric request");
+    let accepted = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("validate")
+        .arg(&request_path)
+        .output()
+        .expect("validate numeric request");
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+
+    request["numeric_limits"]["max_input_component_bits"] = serde_json::json!("0");
+    fs::write(
+        &request_path,
+        serde_json::to_vec(&request).expect("serialize invalid numeric request"),
+    )
+    .expect("write invalid numeric request");
+    let rejected = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("validate")
+        .arg(&request_path)
+        .output()
+        .expect("validate invalid numeric request");
+    assert_eq!(rejected.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("invalid numeric limits"));
+    let _ = fs::remove_file(request_path);
+}

@@ -45,8 +45,11 @@ rejected. Inputs are limited to 16 MiB and 4096 path segments. Each work-budget
 field is capped at 10,000,000 and `max_depth` at 64. A request includes
 `schema_version`, `frame`, `length_unit`, `vehicle`, `seconds_per_tick`,
 `heading`, ordered line/cubic `path`, six magnitude `limits`, a `timing` policy,
-and finite `budget` fields. Optional `axis_limits` gives signed x/y velocity,
-acceleration, and jerk intervals; every interval must contain zero. `vehicle.kind` must be `holonomic`; differential-drive
+and finite `budget` fields. Optional `numeric_limits` sets the input,
+intermediate, and raw rational component bit caps as unsigned integer strings;
+when omitted, the specification defaults apply. Optional `axis_limits` gives
+signed x/y velocity, acceleration, and jerk intervals; every interval must
+contain zero. `vehicle.kind` must be `holonomic`; differential-drive
 requests are recognized and reported as unsupported.
 
 ```sh
