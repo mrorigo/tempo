@@ -434,6 +434,7 @@ fn cli_parameterize_verify_and_sample_explicit_holds() {
     let request_path = fixture_path("hold-request");
     let candidate_path = fixture_path("hold-candidate");
     let times_path = fixture_path("hold-times");
+    let export_config_path = fixture_path("hold-export-config");
     let mut request: serde_json::Value =
         serde_json::from_str(request_json()).expect("parse request fixture");
     request["timing"] = serde_json::json!({"mode": "any_within", "max_ticks": "20"});
@@ -497,9 +498,41 @@ fn cli_parameterize_verify_and_sample_explicit_holds() {
         serde_json::from_slice(&sampled.stdout).expect("parse sample output");
     assert_eq!(sampled_json["samples"][0]["is_hold"], true);
     assert_eq!(sampled_json["samples"][0]["position"][0], "10/1");
+    fs::write(
+        &export_config_path,
+        r#"{"schema_version":1,"max_position_error":"1/100","max_angle_error":"1/100","max_pieces":"64","chart_resolution":"64","max_depth":"12"}"#,
+    )
+    .expect("write export config");
+    let exported = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("export")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .arg(&export_config_path)
+        .output()
+        .expect("export hold candidate");
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let export_json: serde_json::Value =
+        serde_json::from_slice(&exported.stdout).expect("parse export output");
+    assert!(
+        export_json["pieces"]
+            .as_array()
+            .expect("export pieces")
+            .iter()
+            .any(|piece| {
+                piece["time_end"] == "19/1"
+                    && piece["translation"][0][0] == "10/1"
+                    && piece["translation"][3][0] == "10/1"
+                    && piece["time_start"] == "16/1"
+            })
+    );
     let _ = fs::remove_file(request_path);
     let _ = fs::remove_file(candidate_path);
     let _ = fs::remove_file(times_path);
+    let _ = fs::remove_file(export_config_path);
 }
 
 #[test]
