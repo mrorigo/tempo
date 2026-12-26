@@ -66,7 +66,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 3 — conservative rest-to-rest generation
 
-**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. Core and CLI support fixed-duration holds and rotations at path knots with rest and heading continuity checks, plus required-stop, no-stop, and turn-permission annotations. CLI parameterization subtracts fixed hold/turn time from the movement budget and rechecks the full schedule; it rejects a stop-at-knot candidate when no-stop is required. Compatible fly-through fallback from these annotations and proven-infeasible witnesses remain absent. Planned stop remains constant-heading and hold-free.
+**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. Core and CLI support fixed-duration holds and rotations at path knots with rest and heading continuity checks, plus required-stop, no-stop, and turn-permission annotations. CLI parameterization subtracts fixed hold/turn time from the movement budget and rechecks the full schedule; compatible constant-heading no-stop requests select the existing deterministic fly-through family. General annotated duration allocation, mixed stop/turn/fly-through generation, and proven-infeasible witnesses remain absent. Planned stop remains constant-heading and hold-free.
 
 **Scope**
 
@@ -85,7 +85,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 4 — deterministic fly-through profiles
 
-**Status:** Partial. A deterministic line/cubic candidate solves exact tangent-speed and world-acceleration continuity at joins with compatible endpoint curvature; incompatible joins are rejected. Uniform integer dilation is available for a whole trajectory or a contiguous certified block whose boundaries are at rest; non-rest block boundaries are rejected. Candidate-family selection and optional-stop fallback remain absent.
+**Status:** Partial. A deterministic line/cubic candidate solves exact tangent-speed and world-acceleration continuity at joins with compatible endpoint curvature; incompatible joins are rejected. Uniform integer dilation is available for a whole trajectory or a contiguous certified block whose boundaries are at rest; non-rest block boundaries are rejected. CLI no-stop generation selects this family for constant-heading compatible routes. General candidate ordering, optional-stop fallback, and wider duration search remain absent.
 
 **Scope**
 

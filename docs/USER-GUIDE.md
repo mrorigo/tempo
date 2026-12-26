@@ -68,7 +68,10 @@ timing. Samples identify turn intervals with `is_rotate`. Optional
 `required`, or `forbidden`), and `turn_allowed` values. Required stops must be
 at rest; forbidden stops require nonzero velocity through the knot; a listed
 rotation requires `turn_allowed: true`. Constraints are carried into the
-candidate and rechecked during verification. Optional
+candidate and rechecked during verification. For compatible constant-heading
+routes, `parameterize` selects the deterministic fly-through profile when a
+no-stop constraint is present. Incompatible joins return no certified
+candidate. Optional
 `numeric_limits` sets the input,
 intermediate, and raw rational component bit caps as unsigned integer strings;
 when omitted, the specification defaults apply. Optional `axis_limits` gives

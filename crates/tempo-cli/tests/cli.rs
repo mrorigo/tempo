@@ -587,8 +587,10 @@ fn cli_parameterize_verify_and_sample_explicit_rotation() {
 }
 
 #[test]
-fn cli_no_stop_constraint_rejects_stop_at_the_annotated_knot() {
+fn cli_no_stop_constraint_selects_compatible_flythrough_candidate() {
     let request_path = fixture_path("no-stop-request");
+    let candidate_path = fixture_path("no-stop-candidate");
+    let times_path = fixture_path("no-stop-times");
     let mut request: serde_json::Value =
         serde_json::from_str(request_json()).expect("parse request fixture");
     request["path"] = serde_json::json!([
@@ -606,14 +608,44 @@ fn cli_no_stop_constraint_rejects_stop_at_the_annotated_knot() {
         serde_json::to_vec(&request).expect("serialize no-stop request"),
     )
     .expect("write no-stop request");
-    let rejected = Command::new(env!("CARGO_BIN_EXE_tempo"))
+    let parameterized = Command::new(env!("CARGO_BIN_EXE_tempo"))
         .arg("parameterize")
         .arg(&request_path)
         .output()
         .expect("parameterize no-stop request");
-    assert_eq!(rejected.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("InvalidKnotConstraint"));
+    assert!(
+        parameterized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&parameterized.stderr)
+    );
+    let output: serde_json::Value =
+        serde_json::from_slice(&parameterized.stdout).expect("parse no-stop output");
+    assert_eq!(output["status"], "certified");
+    fs::write(
+        &candidate_path,
+        serde_json::to_vec(&output["candidate"]).expect("serialize no-stop candidate"),
+    )
+    .expect("write no-stop candidate");
+    fs::write(&times_path, r#"{"schema_version":1,"times":["10/1"]}"#)
+        .expect("write no-stop sample time");
+    let sampled = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("sample")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .arg(&times_path)
+        .output()
+        .expect("sample fly-through knot");
+    assert!(
+        sampled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sampled.stderr)
+    );
+    let sampled_json: serde_json::Value =
+        serde_json::from_slice(&sampled.stdout).expect("parse no-stop sample");
+    assert_ne!(sampled_json["samples"][0]["velocity"][0], "0/1");
     let _ = fs::remove_file(request_path);
+    let _ = fs::remove_file(candidate_path);
+    let _ = fs::remove_file(times_path);
 }
 
 #[test]

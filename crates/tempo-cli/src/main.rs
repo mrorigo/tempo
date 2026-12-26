@@ -456,7 +456,7 @@ fn run() -> Result<(), (u8, String)> {
                 request.numeric_limits,
             )?;
             let mut budget = make_budget(request_dto.budget);
-            match parameterize(&generation_request, &mut budget) {
+            match parameterize_with_knot_policy(&generation_request, &request_dto, &mut budget) {
                 tempo::GenerationOutcome::Certified {
                     trajectory,
                     duration_ticks,
@@ -900,6 +900,133 @@ fn run() -> Result<(), (u8, String)> {
             }))
         }
         _ => Err(usage()),
+    }
+}
+
+fn parameterize_with_knot_policy(
+    request: &GenerateRequest,
+    dto: &RequestDto,
+    budget: &mut WorkBudget,
+) -> tempo::GenerationOutcome {
+    let Some(constraints) = &dto.knot_constraints else {
+        return parameterize(request, budget);
+    };
+    let has_no_stop = constraints
+        .iter()
+        .any(|constraint| constraint.stop_policy == KnotStopPolicyDto::Forbidden);
+    let has_required_stop = constraints
+        .iter()
+        .any(|constraint| constraint.stop_policy == KnotStopPolicyDto::Required);
+    if !has_no_stop
+        || has_required_stop
+        || dto.heading_laws.is_some()
+        || dto.holds.is_some()
+        || dto.rotations.is_some()
+        || matches!(dto.vehicle, VehicleDto::DifferentialDrive { .. })
+    {
+        return parameterize(request, budget);
+    }
+    if budget.charge(tempo::BudgetKind::Candidate).is_err() {
+        return tempo::GenerationOutcome::BudgetExhausted {
+            work: budget.usage(),
+        };
+    }
+    let total_ticks = match request.duration {
+        DurationRequest::ExactTicks { ticks } => ticks,
+        DurationRequest::AnyCertifiedWithin { max_ticks }
+        | DurationRequest::AtLeast { max_ticks, .. } => max_ticks,
+    };
+    let segment_count = match u64::try_from(request.path.len()) {
+        Ok(value) if value > 0 => value,
+        _ => {
+            return tempo::GenerationOutcome::NoCertifiedTrajectory {
+                candidates_attempted: 1,
+                reason: tempo::GenerationFailure::CandidateFamilyNotCertified,
+            };
+        }
+    };
+    if total_ticks < segment_count {
+        return tempo::GenerationOutcome::NoCertifiedTrajectory {
+            candidates_attempted: 1,
+            reason: tempo::GenerationFailure::NoCandidateWithinDuration,
+        };
+    }
+    let ticks_per_segment = total_ticks / segment_count;
+    let remainder = total_ticks % segment_count;
+    let base_ticks = (0..segment_count)
+        .map(|index| ticks_per_segment + u64::from(index < remainder))
+        .collect::<Vec<_>>();
+    let candidate = match tempo::flythrough_candidate(
+        &request.path,
+        request.heading.clone(),
+        request.tick_scale.clone(),
+        &base_ticks,
+        request.numeric_limits,
+    ) {
+        Ok(candidate) => candidate,
+        Err(_) => {
+            return tempo::GenerationOutcome::NoCertifiedTrajectory {
+                candidates_attempted: 1,
+                reason: tempo::GenerationFailure::CandidateFamilyNotCertified,
+            };
+        }
+    };
+    let knot_constraints = match build_knot_constraints(dto, request.numeric_limits) {
+        Ok(value) => value,
+        Err(_) => {
+            return tempo::GenerationOutcome::NoCertifiedTrajectory {
+                candidates_attempted: 1,
+                reason: tempo::GenerationFailure::CandidateFamilyNotCertified,
+            };
+        }
+    };
+    let candidate = Trajectory::new_with_knot_constraints(
+        candidate.path().clone(),
+        candidate.heading().clone(),
+        candidate.heading_laws().to_vec(),
+        Vec::new(),
+        Vec::new(),
+        knot_constraints,
+        candidate.tick_scale().clone(),
+        candidate.phases().to_vec(),
+    );
+    match verify_trajectory(
+        &candidate,
+        &request.limits,
+        request.verification,
+        request.numeric_limits,
+        budget,
+    ) {
+        VerifyOutcome::Certified { trajectory, bounds } => {
+            let duration_ticks =
+                match Rational::from_integer(BigInt::from(total_ticks), request.numeric_limits) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return tempo::GenerationOutcome::NoCertifiedTrajectory {
+                            candidates_attempted: 1,
+                            reason: tempo::GenerationFailure::CandidateFamilyNotCertified,
+                        };
+                    }
+                };
+            tempo::GenerationOutcome::Certified {
+                trajectory,
+                duration_ticks,
+                candidates_attempted: 1,
+                bounds,
+            }
+        }
+        VerifyOutcome::Rejected { reason } => tempo::GenerationOutcome::NoCertifiedTrajectory {
+            candidates_attempted: 1,
+            reason: tempo::GenerationFailure::Structural(Box::new(reason)),
+        },
+        VerifyOutcome::Undetermined {
+            reason: tempo::UnknownReason::BudgetExhausted,
+            work,
+        } => tempo::GenerationOutcome::BudgetExhausted { work },
+        VerifyOutcome::Undetermined { .. } => tempo::GenerationOutcome::NoCertifiedTrajectory {
+            candidates_attempted: 1,
+            reason: tempo::GenerationFailure::CandidateFamilyNotCertified,
+        },
     }
 }
 
