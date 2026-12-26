@@ -32,8 +32,11 @@ time law.
 
 ## CLI
 
-The CLI provides `validate`, `length`, `parameterize`, and `verify`. Every
-request and candidate uses canonical rational strings such as `"10/1"` and unsigned integers such as `"10"`; it rejects unknown fields. Inputs are limited to 16 MiB and 4096 path segments; each work-budget field is capped at 10,000,000 and `max_depth` at 64. A request includes
+The CLI provides `validate`, `length`, `parameterize`, `stop`, `verify`, `sample`,
+and `export`. Requests and candidates use canonical rational strings such as
+`"10/1"` and unsigned integer strings such as `"10"`; unknown fields are
+rejected. Inputs are limited to 16 MiB and 4096 path segments. Each work-budget
+field is capped at 10,000,000 and `max_depth` at 64. A request includes
 `schema_version`, `frame`, `length_unit`, `vehicle`, `seconds_per_tick`,
 `heading`, ordered line/cubic `path`, six `limits`, a `timing` policy, and
 finite `budget` fields. `vehicle.kind` must be `holonomic`; differential-drive
@@ -44,13 +47,24 @@ tempo validate request.json
 tempo length request.json
 tempo parameterize request.json > result.json
 jq .candidate result.json > candidate.json
+tempo stop stop-request.json > stop-result.json
 tempo verify request.json candidate.json
+printf '{"schema_version":1,"times":["0/1","5/1","10/1"]}\n' > times.json
+tempo sample request.json candidate.json times.json
+# export-config.json supplies version, tolerances, piece limit, chart resolution, and depth
+tempo export request.json candidate.json export-config.json
 ```
 
 `parameterize` writes a certified candidate plus conservative squared
-derivative bounds. `verify` checks the candidate again against the request.
+derivative bounds. `stop` accepts a nested request, an authorized terminal path
+location, a nonzero initial progress state, and a fixed duration. Its output
+includes the non-rest boundary states needed by `verify` and `sample`. `export` requires a certified source candidate, applies a
+bounded export policy, rechecks the generated same-time approximation, and
+writes its piece controls and error bounds. `verify` checks the candidate again against the request.
 Exit codes are 0 for success, 2 for a rejected/no-candidate result, 3 for
-budget exhaustion or unresolved proof, and 4 for malformed input or I/O. Code
-5 means candidate identity does not match the request. This initial DTO is a
-limited CLI schema, not the complete interchange schema in [SPEC.md](SPEC.md).
+budget exhaustion or unresolved proof, and 4 for malformed input or I/O. Sampling accepts at most 10,000 sorted rational tick times, returns exact state
+values, and reports whether the candidate passed verification during that
+invocation. Code 5 means candidate identity does not match the request. This
+initial DTO is a limited CLI schema, not the complete interchange schema in
+[SPEC.md](SPEC.md).
 See [PLAN.md](PLAN.md) for the remaining implementation gates.

@@ -7,9 +7,12 @@ use std::process::ExitCode;
 use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 use tempo::{
-    Direction2, DurationRequest, GenerateRequest, LengthConfig, MotionLimits, NumericLimits, Path,
-    Point2, Rational, Segment, TickScale, Trajectory, TranslationPhase, VerificationConfig,
-    VerifyOutcome, WorkBudget, arc_length_bounds, parameterize, verify_trajectory,
+    BoundaryConditions, BoundaryState, Direction2, DurationRequest, ExportCheckOutcome,
+    ExportConfig, ExportOutcome, GenerateRequest, LengthConfig, MotionLimits, NumericLimits, Path,
+    PathLocation, Point2, Rational, Segment, StopOutcome, StopRequest, TickScale, Trajectory,
+    TranslationPhase, VerificationConfig, VerifyOutcome, WorkBudget, arc_length_bounds,
+    check_pose_approximation, export_trajectory, parameterize, plan_stop, verify_trajectory,
+    verify_trajectory_with_boundaries,
 };
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -123,6 +126,88 @@ struct CandidateDto {
     heading: [Rat; 2],
     path: Vec<SegmentDto>,
     phases: Vec<PhaseDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boundaries: Option<BoundaryConditionsDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct BoundaryConditionsDto {
+    start: BoundaryStateDto,
+    end: BoundaryStateDto,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct BoundaryStateDto {
+    velocity_x: Rat,
+    velocity_y: Rat,
+    acceleration_x: Rat,
+    acceleration_y: Rat,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct StopDto {
+    schema_version: u32,
+    request: RequestDto,
+    authorized_stop: PathLocationDto,
+    initial_progress_rate: Rat,
+    initial_progress_acceleration: Rat,
+    #[serde(with = "u64_string")]
+    duration_ticks: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct PathLocationDto {
+    #[serde(with = "u64_string")]
+    segment: u64,
+    u: Rat,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct TimesDto {
+    schema_version: u32,
+    times: Vec<Rat>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ExportConfigDto {
+    schema_version: u32,
+    max_position_error: Rat,
+    max_angle_error: Rat,
+    #[serde(with = "u64_string")]
+    max_pieces: u64,
+    #[serde(with = "u64_string")]
+    chart_resolution: u64,
+    #[serde(with = "u64_string")]
+    max_depth: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ExportDto {
+    schema_version: u32,
+    candidate: CandidateDto,
+    pieces: Vec<ExportPieceDto>,
+    global_position_error: Rat,
+    global_angle_error: Rat,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ExportPieceDto {
+    time_start: Rat,
+    time_end: Rat,
+    translation: [[Rat; 2]; 4],
+    #[serde(with = "u64_string")]
+    quadrant: u64,
+    z: Rat,
+    position_error_bound: Rat,
+    angle_error_bound: Rat,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -191,16 +276,17 @@ fn run() -> Result<(), (u8, String)> {
     let command = args.next().ok_or_else(usage)?;
     let first = args.next().ok_or_else(usage)?;
     let second = args.next();
+    let third = args.next();
     if args.next().is_some() {
         return Err(usage());
     }
     match command.as_str() {
-        "validate" if second.is_none() => {
+        "validate" if second.is_none() && third.is_none() => {
             let request = read_json::<RequestDto>(&first)?;
             let _ = build_request(&request)?;
             print_json(&serde_json::json!({"schema_version": 1, "status": "valid"}))
         }
-        "length" if second.is_none() => {
+        "length" if second.is_none() && third.is_none() => {
             let request = read_json::<RequestDto>(&first)?;
             validate_budget(request.budget)?;
             let (path, _, _) = build_geometry(&request)?;
@@ -227,7 +313,7 @@ fn run() -> Result<(), (u8, String)> {
                 "work": budget.usage(),
             }))
         }
-        "parameterize" if second.is_none() => {
+        "parameterize" if second.is_none() && third.is_none() => {
             let request_dto = read_json::<RequestDto>(&first)?;
             let request = build_request(&request_dto)?;
             let mut budget = make_budget(request_dto.budget);
@@ -261,6 +347,7 @@ fn run() -> Result<(), (u8, String)> {
                                     .collect(),
                             })
                             .collect(),
+                        boundaries: None,
                     };
                     let output = serde_json::json!({
                         "schema_version": 1,
@@ -287,6 +374,9 @@ fn run() -> Result<(), (u8, String)> {
             }
         }
         "verify" => {
+            if third.is_some() {
+                return Err(usage());
+            }
             let Some(candidate_path) = second else {
                 return Err(usage());
             };
@@ -295,13 +385,7 @@ fn run() -> Result<(), (u8, String)> {
             let request = build_request(&request_dto)?;
             let trajectory = build_candidate(&request_dto, &candidate, request.numeric_limits)?;
             let mut budget = make_budget(request_dto.budget);
-            match verify_trajectory(
-                &trajectory,
-                &request.limits,
-                request.verification,
-                request.numeric_limits,
-                &mut budget,
-            ) {
+            match verify_candidate(&trajectory, &candidate, &request, &mut budget)? {
                 VerifyOutcome::Certified { bounds, .. } => print_json(&serde_json::json!({
                     "schema_version": 1,
                     "status": "certified",
@@ -320,6 +404,222 @@ fn run() -> Result<(), (u8, String)> {
                     Err((3, format!("verification unresolved ({reason:?}): {work:?}")))
                 }
             }
+        }
+        "sample" => {
+            let Some(candidate_path) = second else {
+                return Err(usage());
+            };
+            let Some(times_path) = third else {
+                return Err(usage());
+            };
+            let request_dto = read_json::<RequestDto>(&first)?;
+            let candidate = read_json::<CandidateDto>(&candidate_path)?;
+            let times = read_json::<TimesDto>(&times_path)?;
+            if times.schema_version != 1 || times.times.len() > 10_000 {
+                return Err(model_error(
+                    "times schema_version must be 1 and at most 10000 times are accepted",
+                ));
+            }
+            let request = build_request(&request_dto)?;
+            let trajectory = build_candidate(&request_dto, &candidate, request.numeric_limits)?;
+            let mut budget = make_budget(request_dto.budget);
+            let verification =
+                match verify_candidate(&trajectory, &candidate, &request, &mut budget)? {
+                    VerifyOutcome::Certified { .. } => "certified",
+                    VerifyOutcome::Rejected { .. } => "rejected",
+                    VerifyOutcome::Undetermined { .. } => "undetermined",
+                };
+            let parsed_times = times
+                .times
+                .iter()
+                .map(|time| time.parse(request.numeric_limits).map_err(model_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            if parsed_times.windows(2).any(|pair| pair[0] > pair[1]) {
+                return Err(model_error(
+                    "sample times must be sorted in nondecreasing order",
+                ));
+            }
+            let mut samples = Vec::with_capacity(times.times.len());
+            for at_ticks in &parsed_times {
+                let state = trajectory
+                    .sample(at_ticks, request.numeric_limits)
+                    .map_err(|error| model_error(format!("cannot sample candidate: {error:?}")))?;
+                samples.push(serde_json::json!({
+                    "at_ticks": state.at_ticks.canonical_string(),
+                    "phase": state.phase_index.to_string(),
+                    "segment": state.segment.to_string(),
+                    "progress": state.progress.canonical_string(),
+                    "position": [state.position.x.canonical_string(), state.position.y.canonical_string()],
+                    "velocity": [state.velocity_x.canonical_string(), state.velocity_y.canonical_string()],
+                    "acceleration": [state.acceleration_x.canonical_string(), state.acceleration_y.canonical_string()],
+                    "jerk": [state.jerk_x.canonical_string(), state.jerk_y.canonical_string()],
+                    "heading": [state.heading.x.canonical_string(), state.heading.y.canonical_string()],
+                }));
+            }
+            print_json(&serde_json::json!({
+                "schema_version": 1,
+                "status": "sampled",
+                "source_verified": verification == "certified",
+                "verification": verification,
+                "samples": samples,
+                "work": budget.usage().map(|value| value.to_string()),
+            }))
+        }
+        "export" => {
+            let Some(candidate_path) = second else {
+                return Err(usage());
+            };
+            let Some(config_path) = third else {
+                return Err(usage());
+            };
+            let request_dto = read_json::<RequestDto>(&first)?;
+            let candidate = read_json::<CandidateDto>(&candidate_path)?;
+            let config_dto = read_json::<ExportConfigDto>(&config_path)?;
+            let request = build_request(&request_dto)?;
+            let trajectory = build_candidate(&request_dto, &candidate, request.numeric_limits)?;
+            let mut budget = make_budget(request_dto.budget);
+            let certified = match verify_candidate(&trajectory, &candidate, &request, &mut budget)?
+            {
+                VerifyOutcome::Certified { trajectory, .. } => trajectory,
+                VerifyOutcome::Rejected { reason } => {
+                    return Err((2, format!("candidate rejected: {reason:?}")));
+                }
+                VerifyOutcome::Undetermined { reason, work } => {
+                    return Err((3, format!("verification unresolved ({reason:?}): {work:?}")));
+                }
+            };
+            let config = build_export_config(&config_dto, request.numeric_limits)?;
+            let approximation =
+                match export_trajectory(&certified, &config, request.numeric_limits, &mut budget) {
+                    ExportOutcome::Certified(approximation) => approximation,
+                    ExportOutcome::Uncertified(reason) => {
+                        return Err((2, format!("export is uncertified: {reason:?}")));
+                    }
+                    ExportOutcome::BudgetExhausted { work } => {
+                        return Err((3, format!("export budget exhausted: {work:?}")));
+                    }
+                };
+            if check_pose_approximation(
+                &certified,
+                &approximation,
+                &config,
+                request.numeric_limits,
+                &mut budget,
+            ) != ExportCheckOutcome::Certified
+            {
+                return Err((5, "export failed independent recheck".to_owned()));
+            }
+            let output = ExportDto {
+                schema_version: 1,
+                candidate,
+                pieces: approximation
+                    .pieces
+                    .iter()
+                    .map(|piece| ExportPieceDto {
+                        time_start: Rat(piece.time_start.canonical_string()),
+                        time_end: Rat(piece.time_end.canonical_string()),
+                        translation: piece.translation.clone().map(|point| {
+                            [
+                                Rat(point.x.canonical_string()),
+                                Rat(point.y.canonical_string()),
+                            ]
+                        }),
+                        quadrant: u64::from(piece.rotation.quadrant),
+                        z: Rat(piece.rotation.z.canonical_string()),
+                        position_error_bound: Rat(piece.position_error_bound.canonical_string()),
+                        angle_error_bound: Rat(piece.angle_error_bound.canonical_string()),
+                    })
+                    .collect(),
+                global_position_error: Rat(approximation.global_position_error.canonical_string()),
+                global_angle_error: Rat(approximation.global_angle_error.canonical_string()),
+            };
+            print_json(
+                &serde_json::to_value(output)
+                    .map_err(|error| (5, format!("cannot serialize certified export: {error}")))?,
+            )
+        }
+        "stop" if second.is_none() && third.is_none() => {
+            let stop_dto = read_json::<StopDto>(&first)?;
+            if stop_dto.schema_version != 1 {
+                return Err(model_error("unsupported stop schema_version"));
+            }
+            let request = build_request(&stop_dto.request)?;
+            let limits = request.numeric_limits;
+            let segment = usize::try_from(stop_dto.authorized_stop.segment)
+                .map_err(|_| model_error("authorized stop segment is out of range"))?;
+            let stop = StopRequest {
+                path: request.path.clone(),
+                authorized_stop: PathLocation {
+                    segment,
+                    u: stop_dto
+                        .authorized_stop
+                        .u
+                        .parse(limits)
+                        .map_err(model_error)?,
+                },
+                heading: request.heading.clone(),
+                tick_scale: request.tick_scale.clone(),
+                initial_progress_rate: stop_dto
+                    .initial_progress_rate
+                    .parse(limits)
+                    .map_err(model_error)?,
+                initial_progress_acceleration: stop_dto
+                    .initial_progress_acceleration
+                    .parse(limits)
+                    .map_err(model_error)?,
+                duration_ticks: stop_dto.duration_ticks,
+                limits: request.limits.clone(),
+                verification: request.verification,
+                numeric_limits: limits,
+            };
+            let mut budget = make_budget(stop_dto.request.budget);
+            let (certified, bounds) = match plan_stop(&stop, &mut budget) {
+                StopOutcome::Certified { trajectory, bounds } => (trajectory, bounds),
+                StopOutcome::NoCertifiedTrajectory { reason } => {
+                    return Err((2, format!("planned stop was not certified: {reason:?}")));
+                }
+                StopOutcome::BudgetExhausted { work } => {
+                    return Err((3, format!("planned stop budget exhausted: {work:?}")));
+                }
+            };
+            let motion = certified.trajectory();
+            let candidate = CandidateDto {
+                schema_version: 1,
+                frame: stop_dto.request.frame,
+                length_unit: stop_dto.request.length_unit,
+                vehicle: stop_dto.request.vehicle,
+                seconds_per_tick: stop_dto.request.seconds_per_tick,
+                heading: stop_dto.request.heading,
+                path: stop_dto.request.path,
+                phases: motion
+                    .phases()
+                    .iter()
+                    .map(|phase| PhaseDto {
+                        segment: phase.segment as u64,
+                        duration_ticks: Rat(phase.duration_ticks.canonical_string()),
+                        progress_controls: phase
+                            .progress
+                            .controls()
+                            .iter()
+                            .map(|value| Rat(value.canonical_string()))
+                            .collect(),
+                    })
+                    .collect(),
+                boundaries: Some(boundaries_to_dto(certified.boundaries())),
+            };
+            print_json(&serde_json::json!({
+                "schema_version": 1,
+                "status": "certified",
+                "duration_ticks": stop.duration_ticks.to_string(),
+                "candidate": candidate,
+                "bounds": bounds.iter().map(|bound| serde_json::json!({
+                    "phase": bound.phase.to_string(),
+                    "speed_squared": bound.speed_squared.canonical_string(),
+                    "acceleration_squared": bound.acceleration_squared.canonical_string(),
+                    "jerk_squared": bound.jerk_squared.canonical_string(),
+                })).collect::<Vec<_>>(),
+                "work": budget.usage().map(|value| value.to_string()),
+            }))
         }
         _ => Err(usage()),
     }
@@ -518,6 +818,86 @@ fn build_candidate(
     Ok(Trajectory::new(path, heading, tick_scale, phases))
 }
 
+fn verify_candidate(
+    trajectory: &Trajectory,
+    candidate: &CandidateDto,
+    request: &GenerateRequest,
+    budget: &mut WorkBudget,
+) -> Result<VerifyOutcome, (u8, String)> {
+    if let Some(boundaries) = &candidate.boundaries {
+        let boundaries = BoundaryConditions {
+            start: boundary_state_from_dto(&boundaries.start, request.numeric_limits)?,
+            end: boundary_state_from_dto(&boundaries.end, request.numeric_limits)?,
+        };
+        Ok(verify_trajectory_with_boundaries(
+            trajectory,
+            &request.limits,
+            &boundaries,
+            request.verification,
+            request.numeric_limits,
+            budget,
+        ))
+    } else {
+        Ok(verify_trajectory(
+            trajectory,
+            &request.limits,
+            request.verification,
+            request.numeric_limits,
+            budget,
+        ))
+    }
+}
+
+fn boundary_state_from_dto(
+    state: &BoundaryStateDto,
+    limits: NumericLimits,
+) -> Result<BoundaryState, (u8, String)> {
+    Ok(BoundaryState {
+        velocity_x: state.velocity_x.parse(limits).map_err(model_error)?,
+        velocity_y: state.velocity_y.parse(limits).map_err(model_error)?,
+        acceleration_x: state.acceleration_x.parse(limits).map_err(model_error)?,
+        acceleration_y: state.acceleration_y.parse(limits).map_err(model_error)?,
+    })
+}
+
+fn boundaries_to_dto(boundaries: &BoundaryConditions) -> BoundaryConditionsDto {
+    let convert = |state: &BoundaryState| BoundaryStateDto {
+        velocity_x: Rat(state.velocity_x.canonical_string()),
+        velocity_y: Rat(state.velocity_y.canonical_string()),
+        acceleration_x: Rat(state.acceleration_x.canonical_string()),
+        acceleration_y: Rat(state.acceleration_y.canonical_string()),
+    };
+    BoundaryConditionsDto {
+        start: convert(&boundaries.start),
+        end: convert(&boundaries.end),
+    }
+}
+
+fn build_export_config(
+    dto: &ExportConfigDto,
+    limits: NumericLimits,
+) -> Result<ExportConfig, (u8, String)> {
+    if dto.schema_version != 1 {
+        return Err(model_error("unsupported export config schema_version"));
+    }
+    let max_pieces =
+        usize::try_from(dto.max_pieces).map_err(|_| model_error("max_pieces is out of range"))?;
+    let chart_resolution = u32::try_from(dto.chart_resolution)
+        .map_err(|_| model_error("chart_resolution is out of range"))?;
+    let max_depth = u32::try_from(dto.max_depth)
+        .map_err(|_| model_error("export max_depth is out of range"))?;
+    if max_pieces > 10_000 || chart_resolution > 10_000 || max_depth > 64 {
+        return Err(model_error("export limits exceed CLI caps"));
+    }
+    Ok(ExportConfig {
+        max_position_error: dto.max_position_error.parse(limits).map_err(model_error)?,
+        max_angle_error: dto.max_angle_error.parse(limits).map_err(model_error)?,
+        max_pieces,
+        chart_resolution,
+        max_depth,
+    })
+}
+
 fn make_budget(dto: BudgetDto) -> WorkBudget {
     WorkBudget::new(
         dto.arithmetic,
@@ -553,5 +933,5 @@ fn model_error(error: impl std::fmt::Display) -> (u8, String) {
 }
 
 fn usage() -> (u8, String) {
-    (4, "usage: tempo validate REQUEST | tempo length REQUEST | tempo parameterize REQUEST | tempo verify REQUEST CANDIDATE".to_owned())
+    (4, "usage: tempo validate REQUEST | tempo length REQUEST | tempo parameterize REQUEST | tempo stop STOP_REQUEST | tempo verify REQUEST CANDIDATE | tempo sample REQUEST CANDIDATE TIMES | tempo export REQUEST CANDIDATE CONFIG".to_owned())
 }

@@ -35,7 +35,7 @@ fn request_json() -> &'static str {
         "arithmetic": "100000",
         "subdivision": "10000",
         "sqrt_refinement": "10000",
-        "candidates": "100",
+        "candidates": "10000",
         "max_depth": "24"
       }
     }"#
@@ -45,6 +45,9 @@ fn request_json() -> &'static str {
 fn parameterized_candidate_round_trips_through_independent_cli_verify() {
     let request_path = fixture_path("request");
     let candidate_path = fixture_path("candidate");
+    let times_path = fixture_path("times");
+    let export_config_path = fixture_path("export-config");
+    let export_path = fixture_path("export");
     fs::write(&request_path, request_json()).expect("write request fixture");
 
     let parameterized = Command::new(env!("CARGO_BIN_EXE_tempo"))
@@ -81,8 +84,145 @@ fn parameterized_candidate_round_trips_through_independent_cli_verify() {
         serde_json::from_slice(&verified.stdout).expect("parse verify output");
     assert_eq!(verified_json["status"], "certified");
 
+    fs::write(
+        &times_path,
+        r#"{"schema_version":1,"times":["0/1","5/1","10/1"]}"#,
+    )
+    .expect("write times fixture");
+    let sampled = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("sample")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .arg(&times_path)
+        .output()
+        .expect("run sample");
+    assert!(
+        sampled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sampled.stderr)
+    );
+    let sampled_json: serde_json::Value =
+        serde_json::from_slice(&sampled.stdout).expect("parse sample output");
+    assert_eq!(sampled_json["source_verified"], true);
+    assert_eq!(sampled_json["samples"][1]["position"][0], "5/1");
+
+    fs::write(&times_path, r#"{"schema_version":1,"times":["5/1","0/1"]}"#)
+        .expect("write unsorted times fixture");
+    let unsorted = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("sample")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .arg(&times_path)
+        .output()
+        .expect("run sample");
+    assert_eq!(unsorted.status.code(), Some(4));
+
+    fs::write(
+        &export_config_path,
+        r#"{
+          "schema_version":1,
+          "max_position_error":"1/100",
+          "max_angle_error":"1/100",
+          "max_pieces":"64",
+          "chart_resolution":"64",
+          "max_depth":"12"
+        }"#,
+    )
+    .expect("write export config fixture");
+    let exported = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("export")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .arg(&export_config_path)
+        .output()
+        .expect("run export");
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let exported_json: serde_json::Value =
+        serde_json::from_slice(&exported.stdout).expect("parse export output");
+    assert_eq!(exported_json["schema_version"], 1);
+    assert!(
+        !exported_json["pieces"]
+            .as_array()
+            .expect("piece list")
+            .is_empty()
+    );
+    fs::write(&export_path, &exported.stdout).expect("write export fixture");
+
+    let stop_path = fixture_path("stop-request");
+    let request_value: serde_json::Value =
+        serde_json::from_str(request_json()).expect("parse request fixture");
+    let stop_value = serde_json::json!({
+        "schema_version": 1,
+        "request": request_value,
+        "authorized_stop": {"segment": "0", "u": "1/1"},
+        "initial_progress_rate": "1/10",
+        "initial_progress_acceleration": "0/1",
+        "duration_ticks": "10",
+    });
+    fs::write(
+        &stop_path,
+        serde_json::to_vec(&stop_value).expect("serialize stop request"),
+    )
+    .expect("write stop request");
+    let stopped = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("stop")
+        .arg(&stop_path)
+        .output()
+        .expect("run stop");
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let stopped_json: serde_json::Value =
+        serde_json::from_slice(&stopped.stdout).expect("parse stop output");
+    assert_eq!(stopped_json["status"], "certified");
+    assert!(stopped_json["candidate"]["boundaries"].is_object());
+    fs::write(
+        &candidate_path,
+        serde_json::to_vec(&stopped_json["candidate"]).expect("serialize stop candidate"),
+    )
+    .expect("write stop candidate");
+    let stopped_verified = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("verify")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .output()
+        .expect("verify stop candidate");
+    assert!(
+        stopped_verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped_verified.stderr)
+    );
+    fs::write(&times_path, r#"{"schema_version":1,"times":["0/1"]}"#)
+        .expect("write stop sample time");
+    let stop_sample = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("sample")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .arg(&times_path)
+        .output()
+        .expect("sample stop candidate");
+    assert!(
+        stop_sample.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stop_sample.stderr)
+    );
+    let stop_sample_json: serde_json::Value =
+        serde_json::from_slice(&stop_sample.stdout).expect("parse stop sample");
+    assert_eq!(stop_sample_json["source_verified"], true);
+    assert_eq!(stop_sample_json["samples"][0]["velocity"][0], "1/1");
+
     let _ = fs::remove_file(request_path);
     let _ = fs::remove_file(candidate_path);
+    let _ = fs::remove_file(times_path);
+    let _ = fs::remove_file(export_config_path);
+    let _ = fs::remove_file(export_path);
+    let _ = fs::remove_file(stop_path);
 }
 
 #[test]

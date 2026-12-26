@@ -66,7 +66,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 3 — conservative rest-to-rest generation
 
-**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. The CLI has a strict limited version 1 DTO with `validate`, `length`, `parameterize`, and `verify`; schema-complete interchange, sample/export/stop commands, explicit holds/turns, proven-infeasible witnesses, and duration fitting with fixed holds remain absent.
+**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. The CLI has a strict limited version 1 DTO with `validate`, `length`, `parameterize`, `stop`, `verify`, and `sample`; schema-complete interchange, explicit holds/turns, proven-infeasible witnesses, and duration fitting with fixed holds remain absent.
 
 **Scope**
 
@@ -101,7 +101,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 5 — certified export and scheduler templates
 
-**Status:** Partial. Constant-heading time-aligned cubic/chart export, a rechecking function, and a minimal fixed-duration edge wrapper are present. The limited version 1 CLI DTO binds frame, unit, vehicle kind, and source path identity. Versioned export DTOs, uncertainty/profile validation, export certificate records, heterogeneous profile alignment, and actual ecosystem adapters remain absent.
+**Status:** Partial. Constant-heading time-aligned cubic/chart export, a rechecking function, and a minimal fixed-duration edge wrapper are present. The limited version 1 CLI DTO binds frame, unit, vehicle kind, and source path identity. A limited version 1 export DTO and CLI command are present and recheck each produced approximation. Uncertainty/profile validation, export certificate records, heterogeneous profile alignment, and actual ecosystem adapters remain absent.
 
 **Scope**
 
