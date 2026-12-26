@@ -235,6 +235,90 @@ fn differential_drive_verifier_proves_explicit_spins_with_opposite_wheel_rates()
 }
 
 #[test]
+fn rest_block_dilation_scales_an_internal_rotation_with_its_translations() {
+    let path = Path::new(
+        vec![
+            Segment::Line([
+                Point2::new(q(0, 1), q(0, 1)),
+                Point2::new(q(10, 1), q(0, 1)),
+            ]),
+            Segment::Line([
+                Point2::new(q(10, 1), q(0, 1)),
+                Point2::new(q(10, 1), q(10, 1)),
+            ]),
+        ],
+        limits(),
+    )
+    .expect("connected right angle path");
+    let east = Direction2::new(q(1, 1), q(0, 1)).expect("east heading");
+    let north = Direction2::new(q(0, 1), q(1, 1)).expect("north heading");
+    let candidate = Trajectory::new_with_stationary_phases(
+        path,
+        east.clone(),
+        vec![
+            HeadingLaw::constant(east.clone()),
+            HeadingLaw::constant(north.clone()),
+        ],
+        Vec::new(),
+        vec![RotatePhase {
+            after_segment: Some(0),
+            heading_law: HeadingLaw {
+                start: east,
+                end: north,
+            },
+            progress: rest_progress(),
+            duration_ticks: q(4, 1),
+        }],
+        TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
+        vec![
+            TranslationPhase {
+                segment: 0,
+                progress: rest_progress(),
+                duration_ticks: q(2, 1),
+            },
+            TranslationPhase {
+                segment: 1,
+                progress: rest_progress(),
+                duration_ticks: q(2, 1),
+            },
+        ],
+    );
+    let motion = MotionLimits {
+        linear_speed: q(10, 1),
+        linear_acceleration: q(20, 1),
+        linear_jerk: q(100, 1),
+        angular_speed: q(2, 1),
+        angular_acceleration: q(2, 1),
+        angular_jerk: q(10, 1),
+    };
+    let certified = match verify_trajectory(
+        &candidate,
+        &motion,
+        VerificationConfig { max_depth: 24 },
+        limits(),
+        &mut WorkBudget::new(0, 200_000, 0, 0),
+    ) {
+        VerifyOutcome::Certified { trajectory, .. } => trajectory,
+        other => panic!("expected turning route to certify, got {other:?}"),
+    };
+    let dilated = dilate_rest_phase_block(&certified, 0, 1, 2, limits())
+        .expect("dilate connected rest block");
+    assert_eq!(dilated.phases()[0].duration_ticks, q(4, 1));
+    assert_eq!(dilated.phases()[1].duration_ticks, q(4, 1));
+    assert_eq!(dilated.rotations()[0].duration_ticks, q(8, 1));
+    assert_eq!(
+        dilated.duration_ticks(limits()).expect("duration"),
+        q(16, 1)
+    );
+    assert!(
+        dilated
+            .sample(&q(6, 1), limits())
+            .expect("rotation sample")
+            .is_rotate
+    );
+}
+
+#[test]
 fn explicit_knot_hold_is_sampled_verified_and_keeps_fixed_duration_when_dilated() {
     let path = Path::new(
         vec![
