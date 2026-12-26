@@ -2,12 +2,12 @@ use num_bigint::BigInt;
 use tempo::{
     BernsteinPolynomial, BoundarySide, DifferentialDrive, DifferentialDriveVerifyFailure,
     DifferentialDriveVerifyOutcome, Direction2, DriveDirection, DurationRequest,
-    ExportCheckOutcome, ExportConfig, ExportFailure, ExportOutcome, GenerateRequest,
-    GenerationOutcome, HeadingLaw, HoldPhase, KnotConstraint, KnotStopPolicy, MotionLimits,
-    NumericLimits, Path, PathLocation, Point2, Rational, RotatePhase, Segment, StopOutcome,
-    StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome,
-    WheelLimits, WorkBudget, check_pose_approximation, dilate_rest_phase_block, export_trajectory,
-    flythrough_candidate, flythrough_line_candidate, parameterize, plan_stop,
+    ExportCheckOutcome, ExportConfig, ExportIdentity, ExportOutcome, FrameId, GenerateRequest,
+    GenerationOutcome, HeadingLaw, HoldPhase, KnotConstraint, KnotStopPolicy, LengthUnit,
+    MotionLimits, NumericLimits, Path, PathLocation, Point2, Rational, RotatePhase, Segment,
+    StopOutcome, StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig,
+    VerifyOutcome, WheelLimits, WorkBudget, check_pose_approximation, dilate_rest_phase_block,
+    export_trajectory, flythrough_candidate, flythrough_line_candidate, parameterize, plan_stop,
     uniformly_dilate_candidate, verify_differential_drive_trajectory, verify_trajectory,
 };
 
@@ -18,6 +18,13 @@ fn limits() -> NumericLimits {
 fn q(numerator: i64, denominator: i64) -> Rational {
     Rational::new(BigInt::from(numerator), BigInt::from(denominator), limits())
         .expect("valid rational fixture")
+}
+
+fn export_identity() -> ExportIdentity {
+    ExportIdentity {
+        frame: FrameId::new(String::from("warehouse")).expect("frame"),
+        length_unit: LengthUnit::Meter,
+    }
 }
 
 fn request(duration: DurationRequest) -> GenerateRequest {
@@ -405,6 +412,7 @@ fn explicit_knot_hold_is_sampled_verified_and_keeps_fixed_duration_when_dilated(
     };
     let export = export_trajectory(
         &certified,
+        &export_identity(),
         &ExportConfig {
             max_position_error: q(1, 100),
             max_angle_error: q(1, 100),
@@ -429,6 +437,7 @@ fn explicit_knot_hold_is_sampled_verified_and_keeps_fixed_duration_when_dilated(
         check_pose_approximation(
             &certified,
             &approximation,
+            &export_identity(),
             &ExportConfig {
                 max_position_error: q(1, 100),
                 max_angle_error: q(1, 100),
@@ -531,20 +540,36 @@ fn explicit_in_place_rotation_is_sampled_and_continuously_verified() {
             assert_eq!(end.angular_velocity, q(0, 1));
             let exported = export_trajectory(
                 &trajectory,
+                &export_identity(),
                 &ExportConfig {
                     max_position_error: q(1, 100),
                     max_angle_error: q(1, 100),
                     max_pieces: 64,
-                    chart_resolution: 64,
+                    chart_resolution: 256,
+                    max_depth: 12,
+                },
+                limits(),
+                &mut WorkBudget::new(0, 100_000, 0, 100_000),
+            );
+            let ExportOutcome::Certified(approximation) = exported else {
+                panic!("expected a certified rotation export, got {exported:?}");
+            };
+            assert!(approximation.global_angle_error <= q(1, 100));
+            let checked = check_pose_approximation(
+                &trajectory,
+                &approximation,
+                &export_identity(),
+                &ExportConfig {
+                    max_position_error: q(1, 100),
+                    max_angle_error: q(1, 100),
+                    max_pieces: 64,
+                    chart_resolution: 256,
                     max_depth: 12,
                 },
                 limits(),
                 &mut WorkBudget::new(0, 100_000, 0, 0),
             );
-            assert!(matches!(
-                exported,
-                ExportOutcome::Uncertified(ExportFailure::UnsupportedRotationPhase)
-            ));
+            assert_eq!(checked, ExportCheckOutcome::Certified);
         }
         other => panic!("expected explicit rotation to certify, got {other:?}"),
     }

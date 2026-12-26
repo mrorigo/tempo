@@ -8,12 +8,12 @@ use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 use tempo::{
     AxisLimits, BoundaryConditions, BoundaryState, Direction2, DurationRequest, ExportCheckOutcome,
-    ExportConfig, ExportOutcome, GenerateRequest, HeadingLaw, LengthConfig, MotionLimits,
-    NumericLimits, Path, PathLocation, Point2, Rational, Segment, SignedLimit, StopOutcome,
-    StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyFailure,
-    VerifyOutcome, WorkBudget, arc_length_bounds, check_pose_approximation, export_trajectory,
-    parameterize, plan_stop, verify_trajectory, verify_trajectory_with_axis_limits,
-    verify_trajectory_with_boundaries,
+    ExportConfig, ExportIdentity, ExportOutcome, FrameId, GenerateRequest, HeadingLaw,
+    LengthConfig, LengthUnit, MotionLimits, NumericLimits, Path, PathLocation, Point2, Rational,
+    Segment, SignedLimit, StopOutcome, StopRequest, TickScale, Trajectory, TranslationPhase,
+    VerificationConfig, VerifyFailure, VerifyOutcome, WorkBudget, arc_length_bounds,
+    check_pose_approximation, export_trajectory, parameterize, plan_stop, verify_trajectory,
+    verify_trajectory_with_axis_limits, verify_trajectory_with_boundaries,
 };
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -303,6 +303,7 @@ struct ExportConfigDto {
 #[serde(deny_unknown_fields)]
 struct ExportDto {
     schema_version: u32,
+    request: RequestDto,
     candidate: CandidateDto,
     pieces: Vec<ExportPieceDto>,
     global_position_error: Rat,
@@ -317,7 +318,8 @@ struct ExportPieceDto {
     translation: [[Rat; 2]; 4],
     #[serde(with = "u64_string")]
     quadrant: u64,
-    z: Rat,
+    z0: Rat,
+    z1: Rat,
     position_error_bound: Rat,
     angle_error_bound: Rat,
 }
@@ -725,19 +727,26 @@ fn run() -> Result<(), (u8, String)> {
                 }
             };
             let config = build_export_config(&config_dto, request.numeric_limits)?;
-            let approximation =
-                match export_trajectory(&certified, &config, request.numeric_limits, &mut budget) {
-                    ExportOutcome::Certified(approximation) => approximation,
-                    ExportOutcome::Uncertified(reason) => {
-                        return Err((2, format!("export is uncertified: {reason:?}")));
-                    }
-                    ExportOutcome::BudgetExhausted { work } => {
-                        return Err((3, format!("export budget exhausted: {work:?}")));
-                    }
-                };
+            let identity = build_export_identity(&request_dto)?;
+            let approximation = match export_trajectory(
+                &certified,
+                &identity,
+                &config,
+                request.numeric_limits,
+                &mut budget,
+            ) {
+                ExportOutcome::Certified(approximation) => approximation,
+                ExportOutcome::Uncertified(reason) => {
+                    return Err((2, format!("export is uncertified: {reason:?}")));
+                }
+                ExportOutcome::BudgetExhausted { work } => {
+                    return Err((3, format!("export budget exhausted: {work:?}")));
+                }
+            };
             if check_pose_approximation(
                 &certified,
                 &approximation,
+                &identity,
                 &config,
                 request.numeric_limits,
                 &mut budget,
@@ -747,6 +756,7 @@ fn run() -> Result<(), (u8, String)> {
             }
             let output = ExportDto {
                 schema_version: 1,
+                request: request_dto,
                 candidate,
                 pieces: approximation
                     .pieces
@@ -761,7 +771,8 @@ fn run() -> Result<(), (u8, String)> {
                             ]
                         }),
                         quadrant: u64::from(piece.rotation.quadrant),
-                        z: Rat(piece.rotation.z.canonical_string()),
+                        z0: Rat(piece.rotation.z0.canonical_string()),
+                        z1: Rat(piece.rotation.z1.canonical_string()),
                         position_error_bound: Rat(piece.position_error_bound.canonical_string()),
                         angle_error_bound: Rat(piece.angle_error_bound.canonical_string()),
                     })
@@ -1939,6 +1950,19 @@ fn build_export_config(
         chart_resolution,
         max_depth,
     })
+}
+
+fn build_export_identity(dto: &RequestDto) -> Result<ExportIdentity, (u8, String)> {
+    let frame = FrameId::new(dto.frame.clone())
+        .map_err(|error| model_error(format!("invalid frame identity: {error:?}")))?;
+    let length_unit = match dto.length_unit.as_str() {
+        "m" => LengthUnit::Meter,
+        "mm" => LengthUnit::Millimeter,
+        "ft" => LengthUnit::Foot,
+        "in" => LengthUnit::Inch,
+        _ => return Err(model_error("length_unit must be m, mm, ft, or in")),
+    };
+    Ok(ExportIdentity { frame, length_unit })
 }
 
 fn make_budget(dto: BudgetDto) -> WorkBudget {

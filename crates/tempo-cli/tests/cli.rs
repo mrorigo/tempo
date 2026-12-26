@@ -540,10 +540,12 @@ fn cli_parameterize_verify_and_sample_explicit_rotation() {
     let request_path = fixture_path("rotation-request");
     let candidate_path = fixture_path("rotation-candidate");
     let times_path = fixture_path("rotation-times");
+    let export_config_path = fixture_path("rotation-export-config");
     let mut request: serde_json::Value =
         serde_json::from_str(request_json()).expect("parse request fixture");
     request["timing"] = serde_json::json!({"mode": "any_within", "max_ticks": "20"});
     request["limits"]["angular_jerk"] = serde_json::json!("3/1");
+    request["budget"]["candidates"] = serde_json::json!("100000");
     request["heading_laws"] = serde_json::json!([{
         "start": ["0/1", "1/1"],
         "end": ["0/1", "1/1"]
@@ -614,9 +616,40 @@ fn cli_parameterize_verify_and_sample_explicit_rotation() {
         sampled_json["samples"][0]["heading"],
         serde_json::json!(["1/2", "1/2"])
     );
+    fs::write(
+        &export_config_path,
+        r#"{"schema_version":1,"max_position_error":"1/100","max_angle_error":"1/100","max_pieces":"64","chart_resolution":"256","max_depth":"12"}"#,
+    )
+    .expect("write export config");
+    let exported = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("export")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .arg(&export_config_path)
+        .output()
+        .expect("export rotation candidate");
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let export_json: serde_json::Value =
+        serde_json::from_slice(&exported.stdout).expect("parse export output");
+    assert_eq!(export_json["request"]["frame"], "warehouse");
+    assert_eq!(export_json["request"]["length_unit"], "m");
+    assert_eq!(export_json["request"]["limits"]["angular_jerk"], "3/1");
+    assert_eq!(export_json["candidate"]["vehicle"]["kind"], "holonomic");
+    assert!(
+        export_json["pieces"]
+            .as_array()
+            .expect("export pieces")
+            .iter()
+            .any(|piece| piece["z0"] != piece["z1"])
+    );
     let _ = fs::remove_file(request_path);
     let _ = fs::remove_file(candidate_path);
     let _ = fs::remove_file(times_path);
+    let _ = fs::remove_file(export_config_path);
 }
 
 #[test]

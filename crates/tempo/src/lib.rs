@@ -22,8 +22,9 @@ pub use drive::{
     WheelPhaseBounds, WheelQuantity, WheelSide,
 };
 pub use export::{
-    ExportCheckFailure, ExportCheckOutcome, ExportConfig, ExportFailure, ExportOutcome,
-    ExportPiece, ExportRotation, PoseApproximation, check_pose_approximation, export_trajectory,
+    ExportCheckFailure, ExportCheckOutcome, ExportConfig, ExportFailure, ExportIdentity,
+    ExportOutcome, ExportPiece, ExportRotation, PoseApproximation, check_pose_approximation,
+    export_trajectory,
 };
 pub use geometry::{
     GeometryError, Path, PathLocation, Point2, RegularityProof, RegularityResult, Segment,
@@ -40,11 +41,12 @@ pub use polynomial::{BernsteinPolynomial, PolyError, Polynomial, StructureLimits
 pub use scalar::{NumericLimits, Rational, ScalarError};
 pub use template::{CanonicalNodePose, EdgeTemplate, ProfileId, TemplateError};
 pub use trajectory::{
-    AxisLimits, AxisQuantity, BoundaryConditions, BoundarySide, BoundaryState, CertifiedTrajectory,
-    CoordinateAxis, DifferentialDriveVerifyFailure, DifferentialDriveVerifyOutcome, Direction2,
-    HeadingLaw, HoldPhase, KinematicQuantity, KnotConstraint, KnotStopPolicy, MotionLimits,
-    PhaseBounds, RotatePhase, SignedLimit, StateAt, Trajectory, TrajectoryError, TranslationPhase,
-    UnknownReason, VerificationConfig, VerifyFailure, VerifyOutcome,
+    AxisLimits, AxisQuantity, BoundaryConditions, BoundarySide, BoundaryState, CertificationModel,
+    CertifiedTrajectory, CoordinateAxis, DifferentialDriveCertification,
+    DifferentialDriveVerifyFailure, DifferentialDriveVerifyOutcome, Direction2, HeadingLaw,
+    HoldPhase, HolonomicCertification, KinematicQuantity, KnotConstraint, KnotStopPolicy,
+    MotionLimits, PhaseBounds, RotatePhase, SignedLimit, StateAt, Trajectory, TrajectoryError,
+    TranslationPhase, UnknownReason, VerificationConfig, VerifyFailure, VerifyOutcome,
     verify_differential_drive_trajectory, verify_trajectory, verify_trajectory_with_axis_limits,
     verify_trajectory_with_boundaries,
 };

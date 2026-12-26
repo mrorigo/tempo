@@ -101,7 +101,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 5 — certified export and scheduler templates
 
-**Status:** Partial. Constant-heading time-aligned cubic/chart export, including fixed holds, a rechecking function, and a minimal fixed-duration edge wrapper are present. Rotations and variable heading remain unsupported. The limited version 1 CLI DTO binds frame, unit, vehicle kind, and source path identity. A limited version 1 export DTO and CLI command are present and recheck each produced approximation. Uncertainty/profile validation, export certificate records, heterogeneous profile alignment, and actual ecosystem adapters remain absent.
+**Status:** Implemented on 2026-12-26. Time-aligned cubic translation and piecewise linear rational chart export covers fixed holds, affine heading laws, and explicit in-place rotations. The independent checker proves same-time position and angular errors, exact full-domain coverage, and shared endpoint poses. Exports bind the exact certified trajectory and certification model plus validated frame and length-unit identity. The CLI carries the validated request and candidate in its version 1 export DTO and rechecks every output. E01–E06 are executable core vectors; E07–E10 are named scheduler and occupancy integration procedures in [integration.md](integration.md). Ecosystem adapters and collision/reservation claims remain outside this stage.
 
 **Scope**
 

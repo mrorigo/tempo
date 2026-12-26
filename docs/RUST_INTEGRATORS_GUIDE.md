@@ -6,10 +6,12 @@ The current library API is exported by the `tempo` crate. Construct exact
 call `verify_trajectory`.
 
 Only `CertifiedTrajectory` values may be passed to `export_trajectory` or used
-to construct an `EdgeTemplate`. The export checker is available as
-`check_pose_approximation`. A successful result covers kinematic and
-same-time approximation properties only; it does not establish collision
-freedom or authorize execution.
+to construct an `EdgeTemplate`. Bind the validated request's `FrameId` and
+`LengthUnit` in `ExportIdentity`; the certified source also retains its exact
+kinematic model, limits, and boundary conditions. The export checker is
+available as `check_pose_approximation` and requires the same identity. A
+successful result covers kinematic and same-time approximation properties
+only; it does not establish collision freedom or authorize execution.
 
 The core verifier supports holonomic translation with constant or affine
 rational heading laws, explicit fixed holds, and rest-to-rest in-place
@@ -17,9 +19,10 @@ rotations at route knots. Rotations receive continuous angular limit proofs
 and require exact rest and heading agreement with adjacent translations. The
 CLI supports affine heading laws, fixed holds, and explicit rotations. The
 planned-stop CLI supports constant heading without holds. The exporter
-supports fixed holds and rejects rotations and variable heading. Do not model
-differential-drive, steering, actuator, or physical braking behavior as if the
-current verifier checked it.
+supports fixed holds, in-place rotations, and affine heading laws with a
+same-time rational chart error proof. Do not model differential-drive,
+steering, actuator, or physical braking behavior as if the current verifier
+checked it.
 `DifferentialDrive::wheel_kinematics` provides the exact axle-to-wheel
 derivative map. `verify_differential_drive_trajectory` also proves continuous
 per-wheel magnitude limits for straight fixed-heading translation and explicit

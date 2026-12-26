@@ -49,4 +49,5 @@ no holds.
 Knot annotations can require or forbid translation stops and authorize turns;
 annotated candidates are rejected when their stationary phases violate those
 policies.
-Export supports fixed holds and rejects rotations and variable heading explicitly.
+Export supports fixed holds, in-place rotations, and affine heading laws with
+piecewise linear rational chart parameters and continuous angle proofs.

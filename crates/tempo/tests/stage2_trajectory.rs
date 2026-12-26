@@ -1,10 +1,10 @@
 use num_bigint::BigInt;
 use tempo::{
     AxisLimits, AxisQuantity, BoundaryConditions, BoundarySide, BoundaryState, CoordinateAxis,
-    DerivativeTriplet, DifferentialDrive, Direction2, ExportConfig, ExportFailure, ExportOutcome,
-    HeadingLaw, MotionLimits, NumericLimits, Path, Point2, Rational, Segment, SignedLimit,
-    TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyFailure, VerifyOutcome,
-    WorkBudget, export_trajectory, quintic_hermite_progress, verify_trajectory,
+    DerivativeTriplet, DifferentialDrive, Direction2, ExportConfig, ExportIdentity, ExportOutcome,
+    FrameId, HeadingLaw, LengthUnit, MotionLimits, NumericLimits, Path, Point2, Rational, Segment,
+    SignedLimit, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyFailure,
+    VerifyOutcome, WorkBudget, export_trajectory, quintic_hermite_progress, verify_trajectory,
     verify_trajectory_with_axis_limits,
 };
 
@@ -19,6 +19,13 @@ fn signed(lower: i64, upper: i64) -> SignedLimit {
 fn q(numerator: i64, denominator: i64) -> Rational {
     Rational::new(BigInt::from(numerator), BigInt::from(denominator), limits())
         .expect("valid rational fixture")
+}
+
+fn export_identity() -> ExportIdentity {
+    ExportIdentity {
+        frame: FrameId::new(String::from("warehouse")).expect("frame"),
+        length_unit: LengthUnit::Meter,
+    }
 }
 
 fn path(distance: i64) -> Path {
@@ -287,20 +294,21 @@ fn affine_heading_samples_and_continuously_verifies_angular_limits() {
     };
     let export = export_trajectory(
         &certified,
+        &export_identity(),
         &ExportConfig {
             max_position_error: q(1, 100),
             max_angle_error: q(1, 100),
             max_pieces: 64,
-            chart_resolution: 64,
+            chart_resolution: 256,
             max_depth: 12,
         },
         limits(),
-        &mut WorkBudget::new(0, 100_000, 0, 0),
+        &mut WorkBudget::new(0, 100_000, 0, 100_000),
     );
-    assert!(matches!(
-        export,
-        ExportOutcome::Uncertified(ExportFailure::UnsupportedHeadingLaw)
-    ));
+    let ExportOutcome::Certified(approximation) = export else {
+        panic!("expected a certified affine-heading export, got {export:?}");
+    };
+    assert!(approximation.global_angle_error <= q(1, 100));
 
     limits_ok.angular_speed = q(1, 4);
     let mut budget = WorkBudget::new(0, 200_000, 0, 0);

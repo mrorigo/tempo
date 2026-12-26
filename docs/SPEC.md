@@ -555,9 +555,10 @@ pub struct ExportConfig {
     pub max_depth: u32,
     // native work and numeric limits
 }
-pub enum ExportRotation {
-    Constant { cos: Rational, sin: Rational },
-    Chart { quadrant: u8, z0: Rational, z1: Rational },
+pub struct ExportRotation {
+    pub quadrant: u8,
+    pub z0: Rational,
+    pub z1: Rational,
 }
 pub struct ExportPiece {
     pub time_start: Time,

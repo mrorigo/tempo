@@ -15,12 +15,14 @@ heading or one affine direction-vector heading law per path segment.
    a `Trajectory` candidate directly.
 4. Treat only `GenerationOutcome::Certified` or a successful
    `verify_trajectory` result as kinematically certified.
-5. Use `export_trajectory` to create same-time cubic translation and rational
-   chart approximations, then call `check_pose_approximation` when accepting a
-   supplied approximation.
+5. Bind the validated request's frame and length unit in `ExportIdentity`, then
+   use `export_trajectory` to create same-time cubic translation and rational
+   chart approximations. Call `check_pose_approximation` with the same identity
+   when accepting a supplied approximation.
 
-Export covers fixed stationary holds as constant-position pieces. In-place
-rotations and variable heading laws remain outside the export subset.
+Export covers fixed stationary holds as constant-position pieces, in-place
+rotations, and affine heading laws. Every exported chart piece has a linear
+rational parameter law with an independently checked same-time angular bound.
 
 The baseline generator uses one rest-to-rest quintic per original segment and
 stops at every segment boundary. A deterministic line/cubic fly-through constructor is available separately. It

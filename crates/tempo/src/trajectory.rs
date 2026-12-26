@@ -909,6 +909,38 @@ pub struct VerificationConfig {
 pub struct CertifiedTrajectory {
     trajectory: Trajectory,
     boundaries: BoundaryConditions,
+    model: CertificationModel,
+}
+
+/// Kinematic model and limits used to certify one trajectory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CertificationModel {
+    /// Holonomic planar model with magnitude and optional signed axis limits.
+    Holonomic(Box<HolonomicCertification>),
+    /// Differential-drive model with its verified wheel constraints.
+    DifferentialDrive(Box<DifferentialDriveCertification>),
+}
+
+/// Limits proved for a holonomic trajectory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HolonomicCertification {
+    /// Continuous translational and angular magnitude limits.
+    pub motion_limits: MotionLimits,
+    /// Optional signed world-axis limits also proved for this source.
+    pub axis_limits: Option<AxisLimits>,
+}
+
+/// Geometry and limits proved for a differential-drive trajectory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DifferentialDriveCertification {
+    /// Continuous translational and angular magnitude limits.
+    pub motion_limits: MotionLimits,
+    /// Track width and wheel radius used for the proof.
+    pub drive: crate::DifferentialDrive,
+    /// Request-wide longitudinal direction used for the proof.
+    pub direction: crate::DriveDirection,
+    /// Per-wheel continuous limits used for the proof.
+    pub wheel_limits: crate::WheelLimits,
 }
 
 impl CertifiedTrajectory {
@@ -922,6 +954,12 @@ impl CertifiedTrajectory {
     #[must_use]
     pub const fn boundaries(&self) -> &BoundaryConditions {
         &self.boundaries
+    }
+
+    /// Returns the exact kinematic model and limits used for certification.
+    #[must_use]
+    pub const fn certification_model(&self) -> &CertificationModel {
+        &self.model
     }
 
     /// Returns whether both verified translational endpoints are at rest.
@@ -1271,7 +1309,7 @@ pub fn verify_differential_drive_trajectory(
             reason: DifferentialDriveVerifyFailure::InvalidDriveGeometry,
         };
     }
-    let (trajectory, kinematic_bounds) =
+    let (mut trajectory, kinematic_bounds) =
         match verify_trajectory(candidate, motion_limits, config, limits, budget) {
             VerifyOutcome::Certified { trajectory, bounds } => (trajectory, bounds),
             VerifyOutcome::Rejected { reason } => {
@@ -1640,6 +1678,13 @@ pub fn verify_differential_drive_trajectory(
         };
         wheel_bounds.push(bound);
     }
+    trajectory.model =
+        CertificationModel::DifferentialDrive(Box::new(DifferentialDriveCertification {
+            motion_limits: motion_limits.clone(),
+            drive: drive.clone(),
+            direction,
+            wheel_limits: wheel_limits.clone(),
+        }));
     DifferentialDriveVerifyOutcome::Certified {
         trajectory,
         kinematic_bounds,
@@ -1786,6 +1831,10 @@ pub fn verify_trajectory_with_boundaries(
             trajectory: Box::new(CertifiedTrajectory {
                 trajectory: candidate.clone(),
                 boundaries: boundaries.clone(),
+                model: CertificationModel::Holonomic(Box::new(HolonomicCertification {
+                    motion_limits: motion_limits.clone(),
+                    axis_limits: None,
+                })),
             }),
             bounds,
         },
@@ -1818,7 +1867,11 @@ pub fn verify_trajectory_with_axis_limits(
         limits,
         budget,
     );
-    let VerifyOutcome::Certified { trajectory, bounds } = verified else {
+    let VerifyOutcome::Certified {
+        mut trajectory,
+        bounds,
+    } = verified
+    else {
         return verified;
     };
     for (phase_index, phase) in candidate.phases.iter().enumerate() {
@@ -1912,6 +1965,10 @@ pub fn verify_trajectory_with_axis_limits(
             }
         }
     }
+    trajectory.model = CertificationModel::Holonomic(Box::new(HolonomicCertification {
+        motion_limits: motion_limits.clone(),
+        axis_limits: Some(axis_limits.clone()),
+    }));
     VerifyOutcome::Certified { trajectory, bounds }
 }
 

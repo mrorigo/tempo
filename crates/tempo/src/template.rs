@@ -4,8 +4,8 @@ use alloc::string::String;
 use num_bigint::BigInt;
 
 use crate::{
-    CertifiedTrajectory, ExportConfig, ExportRotation, NumericLimits, Point2, PoseApproximation,
-    Rational, WorkBudget, check_pose_approximation,
+    CertifiedTrajectory, ExportConfig, ExportIdentity, ExportRotation, NumericLimits, Point2,
+    PoseApproximation, Rational, WorkBudget, check_pose_approximation,
 };
 
 /// Caller-bound immutable vehicle/body profile identity.
@@ -49,6 +49,7 @@ pub struct EdgeTemplate {
     from_pose: CanonicalNodePose,
     to_pose: CanonicalNodePose,
     duration_ticks: u64,
+    identity: ExportIdentity,
     certified_motion: CertifiedTrajectory,
     occupancy_approximation: PoseApproximation,
 }
@@ -67,6 +68,7 @@ impl EdgeTemplate {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         profile_id: ProfileId,
+        identity: ExportIdentity,
         from_pose: CanonicalNodePose,
         to_pose: CanonicalNodePose,
         duration_ticks: u64,
@@ -78,6 +80,11 @@ impl EdgeTemplate {
     ) -> Result<Self, TemplateError> {
         if duration_ticks == 0 {
             return Err(TemplateError::InvalidDuration);
+        }
+        if !is_canonical_node_rotation(&from_pose.rotation, limits)
+            || !is_canonical_node_rotation(&to_pose.rotation, limits)
+        {
+            return Err(TemplateError::InvalidNodePose);
         }
         if !certified_motion.is_rest_to_rest() {
             return Err(TemplateError::NonRestMotion);
@@ -92,9 +99,13 @@ impl EdgeTemplate {
         {
             return Err(TemplateError::DurationMismatch);
         }
+        if occupancy_approximation.identity != identity {
+            return Err(TemplateError::IdentityMismatch);
+        }
         if check_pose_approximation(
             &certified_motion,
             &occupancy_approximation,
+            &identity,
             export_config,
             limits,
             budget,
@@ -110,10 +121,26 @@ impl EdgeTemplate {
             .pieces
             .last()
             .ok_or(TemplateError::ExportNotCertified)?;
+        let first_rotation = first
+            .rotation
+            .start_direction(limits)
+            .map_err(TemplateError::Scalar)?;
+        let declared_from_rotation = from_pose
+            .rotation
+            .start_direction(limits)
+            .map_err(TemplateError::Scalar)?;
+        let last_rotation = last
+            .rotation
+            .end_direction(limits)
+            .map_err(TemplateError::Scalar)?;
+        let declared_to_rotation = to_pose
+            .rotation
+            .start_direction(limits)
+            .map_err(TemplateError::Scalar)?;
         if first.translation[0] != from_pose.position
             || last.translation[3] != to_pose.position
-            || first.rotation != from_pose.rotation
-            || last.rotation != to_pose.rotation
+            || first_rotation != declared_from_rotation
+            || last_rotation != declared_to_rotation
         {
             return Err(TemplateError::PoseMismatch);
         }
@@ -122,6 +149,7 @@ impl EdgeTemplate {
             from_pose,
             to_pose,
             duration_ticks,
+            identity,
             certified_motion,
             occupancy_approximation,
         })
@@ -151,6 +179,12 @@ impl EdgeTemplate {
         self.duration_ticks
     }
 
+    /// Returns the frame and length unit bound to this immutable edge.
+    #[must_use]
+    pub const fn identity(&self) -> &ExportIdentity {
+        &self.identity
+    }
+
     /// Returns the authoritative certified mathematical trajectory.
     #[must_use]
     pub const fn certified_motion(&self) -> &CertifiedTrajectory {
@@ -164,6 +198,21 @@ impl EdgeTemplate {
     }
 }
 
+fn is_canonical_node_rotation(rotation: &ExportRotation, limits: NumericLimits) -> bool {
+    let one = match Rational::one(limits) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let minus_one = match one.checked_neg(limits) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    rotation.quadrant <= 3
+        && rotation.z0 == rotation.z1
+        && rotation.z0 >= minus_one
+        && rotation.z0 <= one
+}
+
 /// Errors produced while constructing immutable edge templates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TemplateError {
@@ -171,10 +220,14 @@ pub enum TemplateError {
     EmptyProfileId,
     /// Duration must be positive.
     InvalidDuration,
+    /// A canonical stationary node rotation must be one valid constant chart pose.
+    InvalidNodePose,
     /// Exact source duration differs from the declared scheduler duration.
     DurationMismatch,
     /// A scheduler edge must start and finish at rest.
     NonRestMotion,
+    /// Export identity differs from the checked source artifact.
+    IdentityMismatch,
     /// Export did not pass complete independent validation.
     ExportNotCertified,
     /// Export endpoint does not equal the declared node pose.
