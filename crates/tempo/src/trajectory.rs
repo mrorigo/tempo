@@ -1838,6 +1838,11 @@ fn validate_rotations(
         }
         prior_slot = Some(slot);
         rotate.heading_law.validate(limits).map_err(|_| invalid())?;
+        if directions_match(&rotate.heading_law.start, &rotate.heading_law.end, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+        {
+            return Err(invalid());
+        }
         let progress = rotate
             .progress
             .to_power(limits)

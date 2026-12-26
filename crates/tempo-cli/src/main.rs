@@ -1165,6 +1165,9 @@ fn build_rotations(
                 rotate.end[1].parse(limits).map_err(model_error)?,
             )
             .map_err(|error| model_error(format!("invalid rotation end heading: {error:?}")))?;
+            if directions_match(&start, &end, limits)? {
+                return Err(model_error("rotation start and end headings must differ"));
+            }
             let controls = rotate
                 .progress_controls
                 .iter()

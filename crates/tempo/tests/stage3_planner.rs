@@ -254,6 +254,31 @@ fn explicit_in_place_rotation_is_sampled_and_continuously_verified() {
         }
         other => panic!("expected explicit rotation to certify, got {other:?}"),
     }
+
+    let mut invalid_rotations = candidate.rotations().to_vec();
+    invalid_rotations[0].heading_law.end = invalid_rotations[0].heading_law.start.clone();
+    let stationary_rotation = Trajectory::new_with_stationary_phases(
+        candidate.path().clone(),
+        candidate.heading().clone(),
+        candidate.heading_laws().to_vec(),
+        candidate.holds().to_vec(),
+        invalid_rotations,
+        candidate.tick_scale().clone(),
+        candidate.phases().to_vec(),
+    );
+    let rejected = verify_trajectory(
+        &stationary_rotation,
+        &motion,
+        VerificationConfig { max_depth: 24 },
+        limits(),
+        &mut WorkBudget::new(0, 200_000, 0, 0),
+    );
+    assert!(matches!(
+        rejected,
+        VerifyOutcome::Rejected {
+            reason: tempo::VerifyFailure::Structural(tempo::TrajectoryError::InvalidRotation)
+        }
+    ));
 }
 
 #[test]
