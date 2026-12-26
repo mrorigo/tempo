@@ -84,6 +84,27 @@ fn parameterized_candidate_round_trips_through_independent_cli_verify() {
         serde_json::from_slice(&verified.stdout).expect("parse verify output");
     assert_eq!(verified_json["status"], "certified");
 
+    let mut tampered_candidate = output["candidate"].clone();
+    tampered_candidate["frame"] = serde_json::json!("other-frame");
+    fs::write(
+        &candidate_path,
+        serde_json::to_vec(&tampered_candidate).expect("serialize tampered candidate"),
+    )
+    .expect("write tampered candidate");
+    let tampered = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("verify")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .output()
+        .expect("verify candidate with changed frame");
+    assert_eq!(tampered.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&tampered.stderr).contains("identity does not match"));
+    fs::write(
+        &candidate_path,
+        serde_json::to_vec(&output["candidate"]).expect("serialize original candidate"),
+    )
+    .expect("restore candidate fixture");
+
     fs::write(
         &times_path,
         r#"{"schema_version":1,"times":["0/1","5/1","10/1"]}"#,
