@@ -107,25 +107,31 @@ fuzz_target!(|data: &[u8]| {
     if let tempo::ExportOutcome::Certified(approximation) =
         export_trajectory(&trajectory, &identity, &config, limits, &mut budget)
     {
-        let _ = check_pose_approximation(
+        assert!(matches!(
+            check_pose_approximation(
             &trajectory,
             &approximation,
             &identity,
             &config,
             limits,
             &mut WorkBudget::new(50_000, 50_000, 100, 100),
-        );
+            ),
+            tempo::ExportCheckOutcome::Certified
+        ));
         let mut tampered = *approximation;
         if let Some(piece) = tampered.pieces.first_mut() {
             piece.time_end = piece.time_start.clone();
-            let _ = check_pose_approximation(
-                &trajectory,
-                &tampered,
-                &identity,
-                &config,
-                limits,
-                &mut WorkBudget::new(50_000, 50_000, 100, 100),
-            );
+            assert!(!matches!(
+                check_pose_approximation(
+                    &trajectory,
+                    &tampered,
+                    &identity,
+                    &config,
+                    limits,
+                    &mut WorkBudget::new(50_000, 50_000, 100, 100),
+                ),
+                tempo::ExportCheckOutcome::Certified
+            ));
         }
     }
 });
