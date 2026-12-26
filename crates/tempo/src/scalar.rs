@@ -1,6 +1,7 @@
 // Rust guideline compliant 2026-12-26
 use alloc::string::String;
 
+use core::cmp::Ordering;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_rational::BigRational;
@@ -57,6 +58,18 @@ impl NumericLimits {
 /// Zero is always represented as `0/1`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Rational(BigRational);
+
+impl PartialOrd for Rational {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Rational {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.cmp(&other.0)
+    }
+}
 
 impl Rational {
     /// Constructs and reduces a rational from signed integer components.
@@ -120,6 +133,26 @@ impl Rational {
         self.0.is_zero()
     }
 
+    /// Returns the nonnegative magnitude of this rational within the supplied
+    /// result bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if limits are invalid or the result exceeds the
+    /// configured normalized bound.
+    pub fn checked_abs(&self, limits: NumericLimits) -> Result<Self, ScalarError> {
+        if self.numerator().is_negative() {
+            self.checked_neg(limits)
+        } else {
+            Self::normalize(
+                self.numerator().clone(),
+                self.denominator().clone(),
+                limits.validate()?,
+                true,
+            )
+        }
+    }
+
     /// Returns the canonical `numerator/denominator` representation.
     #[must_use]
     pub fn canonical_string(&self) -> String {
@@ -180,6 +213,87 @@ impl Rational {
         let numerator = self.numerator() * other.numerator();
         let denominator = self.denominator() * other.denominator();
         Self::normalize(numerator, denominator, limits, true)
+    }
+
+    /// Subtracts two rationals with checked raw and normalized component sizes.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Subtrahend.
+    /// * `limits` - Resource limits for this operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the operation exceeds a configured numeric bound.
+    pub fn checked_sub(&self, other: &Self, limits: NumericLimits) -> Result<Self, ScalarError> {
+        let negative = Self(-other.0.clone());
+        self.checked_add(&negative, limits)
+    }
+
+    /// Divides by a nonzero rational with checked raw and normalized sizes.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Nonzero divisor.
+    /// * `limits` - Resource limits for this operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScalarError::ZeroDenominator`] for a zero divisor or an error
+    /// when a configured numeric bound is exceeded.
+    pub fn checked_div(&self, other: &Self, limits: NumericLimits) -> Result<Self, ScalarError> {
+        if other.is_zero() {
+            return Err(ScalarError::ZeroDenominator);
+        }
+        let limits = limits.validate()?;
+        ensure_raw_bound(
+            bit_len(self.numerator()).saturating_add(bit_len(other.denominator())),
+            limits,
+        )?;
+        ensure_raw_bound(
+            bit_len(self.denominator()).saturating_add(bit_len(other.numerator())),
+            limits,
+        )?;
+        let numerator = self.numerator() * other.denominator();
+        let denominator = self.denominator() * other.numerator();
+        Self::normalize(numerator, denominator, limits, true)
+    }
+
+    /// Returns the exact additive inverse within the supplied result bound.
+    ///
+    /// # Arguments
+    ///
+    /// * `limits` - Resource limits for the result.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if limits are invalid or the result exceeds the
+    /// configured normalized bound.
+    pub fn checked_neg(&self, limits: NumericLimits) -> Result<Self, ScalarError> {
+        Self::normalize(
+            -self.numerator(),
+            self.denominator().clone(),
+            limits.validate()?,
+            true,
+        )
+    }
+
+    /// Returns an exact zero under the supplied numeric policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the numeric policy is invalid.
+    pub fn zero(limits: NumericLimits) -> Result<Self, ScalarError> {
+        Self::from_integer(BigInt::zero(), limits)
+    }
+
+    /// Returns an exact one under the supplied numeric policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the numeric policy is invalid.
+    pub fn one(limits: NumericLimits) -> Result<Self, ScalarError> {
+        Self::from_integer(BigInt::one(), limits)
     }
 
     fn normalize(

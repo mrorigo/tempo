@@ -31,6 +31,8 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 1 — polynomial and spatial geometry
 
+**Status:** Implemented core slice. Exact polynomial conversion/restriction, intervals, square-root brackets, line/cubic paths, endpoint deflation, and bounded arc-length enclosures are present. Irrational interior cusp detection may remain `UnknownRegularity`; static curvature checks and caller-configurable polynomial/path count limits are not implemented.
+
 **Scope**
 
 - Implement exact polynomial arithmetic, differentiation, composition, Bernstein conversion/restriction/elevation, de Casteljau subdivision, rational intervals, and certified square-root brackets.
@@ -45,6 +47,8 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 - The core still builds `no_std`; no hidden rounding or geometry repair is present.
 
 ## Stage 2 — trajectory representation and independent verifier
+
+**Status:** Partial. Exact sampling, explicit rest or caller-supplied boundary states, and continuous linear speed/acceleration/jerk checks are present for constant-heading holonomic translation. Differential drive, variable heading, holds/rotations, signed/axis/wheel limits, and certificate records are absent.
 
 **Scope**
 
@@ -61,6 +65,8 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 - Joins prove exact pose, velocity, acceleration, angular velocity, and angular acceleration continuity; jerk is checked on both sides.
 
 ## Stage 3 — conservative rest-to-rest generation
+
+**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. Explicit holds/turns, proven-infeasible witnesses, CLI request parsing, and duration fitting with fixed holds are absent.
 
 **Scope**
 
@@ -79,6 +85,8 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 4 — deterministic fly-through profiles
 
+**Status:** Partial. A deterministic positively collinear line-only candidate and exact Hermite quintic constructor are present. Cubic join solving, candidate family selection, optional-stop fallback, and connected-block dilation are absent.
+
 **Scope**
 
 - Implement the finite candidate family for compatible non-stop joins: endpoint slopes, solved endpoint accelerations, monotonicity checks, and exact continuity checks.
@@ -92,6 +100,8 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 - Uniform block dilation preserves joins; independently scaling a non-rest join is rejected.
 
 ## Stage 5 — certified export and scheduler templates
+
+**Status:** Partial. Constant-heading time-aligned cubic/chart export, a rechecking function, and a minimal fixed-duration edge wrapper are present. Versioned DTOs/CLI, frames and uncertainty/profile validation, export certificate records, heterogeneous profile alignment, and actual ecosystem adapters are absent.
 
 **Scope**
 
@@ -108,6 +118,8 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 - Unknown, partial, retimed, or non-rest artifacts cannot become scheduler templates.
 
 ## Stage 6 — hardening and v0.1 publication
+
+**Status:** Partial. CI includes MSRV/stable checks, release tests, docs, and a straight-line microbenchmark. The full property/fuzz matrix, benchmark programme and results, cross-target checks, package audit, and publication checklist remain open. RustSec audit is pending network access.
 
 **Scope**
 

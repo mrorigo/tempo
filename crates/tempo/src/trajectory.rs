@@ -1,0 +1,922 @@
+// Rust guideline compliant 2026-12-26
+use alloc::{boxed::Box, vec::Vec};
+
+use num_bigint::BigInt;
+use num_traits::Signed;
+
+use crate::{
+    BernsteinPolynomial, BudgetKind, GeometryError, NumericLimits, Path, Point2, PolyError,
+    Polynomial, Rational, ScalarError, TickScale, WorkBudget,
+};
+
+/// A nonzero rational planar direction vector.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Direction2 {
+    /// Horizontal component.
+    pub x: Rational,
+    /// Vertical component.
+    pub y: Rational,
+}
+
+impl Direction2 {
+    /// Creates a direction after rejecting the zero vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrajectoryError::ZeroDirection`] for `(0, 0)`.
+    pub fn new(x: Rational, y: Rational) -> Result<Self, TrajectoryError> {
+        if x.is_zero() && y.is_zero() {
+            return Err(TrajectoryError::ZeroDirection);
+        }
+        Ok(Self { x, y })
+    }
+}
+
+/// Positive translational and angular magnitude limits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MotionLimits {
+    /// Maximum linear speed in length units per second.
+    pub linear_speed: Rational,
+    /// Maximum linear acceleration in length units per second squared.
+    pub linear_acceleration: Rational,
+    /// Maximum linear jerk in length units per second cubed.
+    pub linear_jerk: Rational,
+    /// Maximum angular speed in radians per second.
+    pub angular_speed: Rational,
+    /// Maximum angular acceleration in radians per second squared.
+    pub angular_acceleration: Rational,
+    /// Maximum angular jerk in radians per second cubed.
+    pub angular_jerk: Rational,
+}
+
+impl MotionLimits {
+    /// Validates that every required magnitude limit is strictly positive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrajectoryError::NonPositiveLimit`] for zero or negative limits.
+    pub fn validate(&self) -> Result<(), TrajectoryError> {
+        if [
+            &self.linear_speed,
+            &self.linear_acceleration,
+            &self.linear_jerk,
+            &self.angular_speed,
+            &self.angular_acceleration,
+            &self.angular_jerk,
+        ]
+        .iter()
+        .any(|value| !value.numerator().is_positive())
+        {
+            return Err(TrajectoryError::NonPositiveLimit);
+        }
+        Ok(())
+    }
+}
+
+/// A translation phase over one full original path segment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranslationPhase {
+    /// Original path segment index.
+    pub segment: usize,
+    /// Monotone progress law in Bernstein form over normalized phase time.
+    pub progress: BernsteinPolynomial,
+    /// Positive duration measured in the trajectory's ticks.
+    pub duration_ticks: Rational,
+}
+
+/// Selects the one-sided jerk value at a phase boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundarySide {
+    /// State/jerk from the phase before the boundary.
+    Left,
+    /// State/jerk from the phase after the boundary.
+    Right,
+}
+
+/// A candidate trajectory consisting of ordered translation phases.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Trajectory {
+    path: Path,
+    heading: Direction2,
+    tick_scale: TickScale,
+    phases: Vec<TranslationPhase>,
+}
+
+impl Trajectory {
+    /// Creates an immutable candidate from exact path and phase data.
+    ///
+    /// This constructor does not imply certification. Pass the candidate to
+    /// [`verify_trajectory`] before authorizing any use that requires a proof.
+    #[must_use]
+    pub fn new(
+        path: Path,
+        heading: Direction2,
+        tick_scale: TickScale,
+        phases: Vec<TranslationPhase>,
+    ) -> Self {
+        Self {
+            path,
+            heading,
+            tick_scale,
+            phases,
+        }
+    }
+
+    /// Returns the original ordered spatial path.
+    #[must_use]
+    pub const fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Returns the constant rational heading direction.
+    #[must_use]
+    pub const fn heading(&self) -> &Direction2 {
+        &self.heading
+    }
+
+    /// Returns the physical seconds represented by one tick.
+    #[must_use]
+    pub const fn tick_scale(&self) -> &TickScale {
+        &self.tick_scale
+    }
+
+    /// Returns translation phases in trajectory order.
+    #[must_use]
+    pub fn phases(&self) -> &[TranslationPhase] {
+        &self.phases
+    }
+
+    /// Returns the exact total duration in ticks.
+    ///
+    /// # Errors
+    ///
+    /// Returns a scalar arithmetic error if the sum exceeds `limits`.
+    pub fn duration_ticks(&self, limits: NumericLimits) -> Result<Rational, TrajectoryError> {
+        self.phases
+            .iter()
+            .try_fold(Rational::zero(limits)?, |sum, phase| {
+                sum.checked_add(&phase.duration_ticks, limits)
+                    .map_err(TrajectoryError::Scalar)
+            })
+    }
+
+    /// Samples exact position and translation derivatives at a tick time.
+    ///
+    /// At an internal boundary the phase on the right is selected. Jerk is
+    /// returned from that selected phase and can differ on the two sides.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed error for times outside the trajectory or arithmetic
+    /// resource failure.
+    pub fn sample(
+        &self,
+        at_ticks: &Rational,
+        limits: NumericLimits,
+    ) -> Result<StateAt, TrajectoryError> {
+        self.sample_with_side(at_ticks, BoundarySide::Right, limits)
+    }
+
+    /// Samples exact state and derivatives with explicit one-sided boundary
+    /// selection.
+    ///
+    /// Position, velocity, and acceleration must agree at internal joins for a
+    /// verified trajectory. Jerk may differ, so callers select `Left` or
+    /// `Right` to retrieve the applicable one-sided value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed error for times outside the trajectory or arithmetic
+    /// resource failure.
+    pub fn sample_with_side(
+        &self,
+        at_ticks: &Rational,
+        side: BoundarySide,
+        limits: NumericLimits,
+    ) -> Result<StateAt, TrajectoryError> {
+        let total = self.duration_ticks(limits)?;
+        if at_ticks < &Rational::zero(limits)? || at_ticks > &total {
+            return Err(TrajectoryError::TimeOutOfRange);
+        }
+        let mut start = Rational::zero(limits)?;
+        let mut selected = None;
+        for (index, phase) in self.phases.iter().enumerate() {
+            let end = start.checked_add(&phase.duration_ticks, limits)?;
+            if at_ticks < &end
+                || (at_ticks == &end
+                    && (side == BoundarySide::Left || index + 1 == self.phases.len()))
+            {
+                selected = Some((index, phase, start));
+                break;
+            }
+            start = end;
+        }
+        let (phase_index, phase, start) = selected.ok_or(TrajectoryError::TimeOutOfRange)?;
+        if phase.duration_ticks <= Rational::zero(limits)? {
+            return Err(TrajectoryError::NonPositiveDuration);
+        }
+        let local = at_ticks.checked_sub(&start, limits)?;
+        let x = local.checked_div(&phase.duration_ticks, limits)?;
+        let polynomials = phase_polynomials(&self.path, phase, &self.tick_scale, limits)?;
+        Ok(StateAt {
+            at_ticks: at_ticks.clone(),
+            phase_index,
+            segment: phase.segment,
+            progress: phase.progress.evaluate(&x, limits)?,
+            position: Point2::new(
+                polynomials.position_x.evaluate(&x, limits)?,
+                polynomials.position_y.evaluate(&x, limits)?,
+            ),
+            velocity_x: polynomials.velocity_x.evaluate(&x, limits)?,
+            velocity_y: polynomials.velocity_y.evaluate(&x, limits)?,
+            acceleration_x: polynomials.acceleration_x.evaluate(&x, limits)?,
+            acceleration_y: polynomials.acceleration_y.evaluate(&x, limits)?,
+            jerk_x: polynomials.jerk_x.evaluate(&x, limits)?,
+            jerk_y: polynomials.jerk_y.evaluate(&x, limits)?,
+            heading: self.heading.clone(),
+        })
+    }
+}
+
+/// An exact sampled translation state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StateAt {
+    /// Requested local time in ticks.
+    pub at_ticks: Rational,
+    /// Selected phase index.
+    pub phase_index: usize,
+    /// Original path segment index.
+    pub segment: usize,
+    /// Segment progress parameter.
+    pub progress: Rational,
+    /// Exact planar position.
+    pub position: Point2,
+    /// x velocity in length units per second.
+    pub velocity_x: Rational,
+    /// y velocity in length units per second.
+    pub velocity_y: Rational,
+    /// x acceleration in length units per second squared.
+    pub acceleration_x: Rational,
+    /// y acceleration in length units per second squared.
+    pub acceleration_y: Rational,
+    /// x jerk in length units per second cubed.
+    pub jerk_x: Rational,
+    /// y jerk in length units per second cubed.
+    pub jerk_y: Rational,
+    /// Constant rational heading direction.
+    pub heading: Direction2,
+}
+
+/// Exact planar translational velocity and acceleration at a boundary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundaryState {
+    /// x velocity in length units per second.
+    pub velocity_x: Rational,
+    /// y velocity in length units per second.
+    pub velocity_y: Rational,
+    /// x acceleration in length units per second squared.
+    pub acceleration_x: Rational,
+    /// y acceleration in length units per second squared.
+    pub acceleration_y: Rational,
+}
+
+impl BoundaryState {
+    /// Returns whether all translational derivatives are exactly zero.
+    #[must_use]
+    pub fn is_rest(&self) -> bool {
+        self.velocity_x.is_zero()
+            && self.velocity_y.is_zero()
+            && self.acceleration_x.is_zero()
+            && self.acceleration_y.is_zero()
+    }
+}
+
+/// Exact requested start and end translational states.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundaryConditions {
+    /// Requested state at local time zero.
+    pub start: BoundaryState,
+    /// Requested state at the exact final time.
+    pub end: BoundaryState,
+}
+
+/// Verification configuration for bounded continuous polynomial checks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VerificationConfig {
+    /// Maximum midpoint subdivision depth per phase and quantity.
+    pub max_depth: u32,
+}
+
+/// An opaque trajectory returned only after complete supported verification.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CertifiedTrajectory {
+    trajectory: Trajectory,
+    boundaries: BoundaryConditions,
+}
+
+impl CertifiedTrajectory {
+    /// Returns the verified immutable trajectory.
+    #[must_use]
+    pub const fn trajectory(&self) -> &Trajectory {
+        &self.trajectory
+    }
+
+    /// Returns the exact translational boundary states that were verified.
+    #[must_use]
+    pub const fn boundaries(&self) -> &BoundaryConditions {
+        &self.boundaries
+    }
+
+    /// Returns whether both verified translational endpoints are at rest.
+    #[must_use]
+    pub fn is_rest_to_rest(&self) -> bool {
+        self.boundaries.start.is_rest() && self.boundaries.end.is_rest()
+    }
+}
+
+/// A continuous-domain verification result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VerifyOutcome {
+    /// Every supported requested quantity was proven within limits.
+    Certified {
+        /// Opaque trajectory that passed the verifier.
+        trajectory: Box<CertifiedTrajectory>,
+        /// Per-phase conservative squared magnitude bounds.
+        bounds: Vec<PhaseBounds>,
+    },
+    /// An exact structural failure or rational witness rejected the candidate.
+    Rejected {
+        /// Failure evidence.
+        reason: VerifyFailure,
+    },
+    /// Proof work ended without a complete result.
+    Undetermined {
+        /// Cause of unresolved verification.
+        reason: UnknownReason,
+        /// Number of completed budget operations by category.
+        work: [u64; 4],
+    },
+}
+
+/// Conservative squared magnitude bounds for a verified translation phase.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PhaseBounds {
+    /// Phase index.
+    pub phase: usize,
+    /// Upper bound for linear speed squared.
+    pub speed_squared: Rational,
+    /// Upper bound for linear acceleration squared.
+    pub acceleration_squared: Rational,
+    /// Upper bound for linear jerk squared.
+    pub jerk_squared: Rational,
+}
+
+/// Exact candidate verification failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VerifyFailure {
+    /// Number/order of phases does not cover the original path exactly once.
+    PathCoverage,
+    /// A phase has a nonpositive duration.
+    InvalidDuration { phase: usize },
+    /// Progress endpoint or monotonicity contract failed.
+    InvalidProgress { phase: usize },
+    /// A rational-time witness exceeded a squared magnitude limit.
+    LimitViolation {
+        /// Phase containing the witness.
+        phase: usize,
+        /// Quantity that exceeded its limit.
+        quantity: KinematicQuantity,
+        /// Rational normalized phase time.
+        at: Rational,
+        /// Exact squared magnitude at the witness.
+        value_squared: Rational,
+        /// Exact squared magnitude limit.
+        limit_squared: Rational,
+    },
+    /// Path geometry contains an unsupported interior cusp.
+    UnsupportedInteriorCusp {
+        /// Phase containing the cusp.
+        phase: usize,
+    },
+    /// A supported exact structural condition failed.
+    Structural(TrajectoryError),
+}
+
+/// A quantity checked by the continuous verifier.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KinematicQuantity {
+    /// Translational speed magnitude.
+    LinearSpeed,
+    /// Translational acceleration magnitude.
+    LinearAcceleration,
+    /// Translational jerk magnitude.
+    LinearJerk,
+}
+
+/// Reasons a proof could not be completed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnknownReason {
+    /// The configured interval subdivision depth was reached.
+    RefinementLimit,
+    /// Shared work budget was exhausted.
+    BudgetExhausted,
+    /// Exact arithmetic exceeded its configured numeric bound.
+    NumericLimit,
+    /// This stage does not implement the requested vehicle/heading behavior.
+    UnsupportedModel,
+}
+
+/// Typed candidate construction, sampling, and verification errors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrajectoryError {
+    /// Heading direction is `(0, 0)`.
+    ZeroDirection,
+    /// A mandatory positive magnitude limit is zero or negative.
+    NonPositiveLimit,
+    /// A requested sample lies outside `[0, duration]`.
+    TimeOutOfRange,
+    /// Phase duration is zero or negative.
+    NonPositiveDuration,
+    /// Required exact progress properties did not hold.
+    InvalidProgress,
+    /// Scalar arithmetic failed.
+    Scalar(ScalarError),
+    /// Polynomial arithmetic failed.
+    Polynomial(PolyError),
+    /// Geometry evaluation failed.
+    Geometry(GeometryError),
+    /// Adjacent phases do not have matching position, velocity, and acceleration.
+    DiscontinuousJoin,
+    /// Exact requested start or end state does not match the candidate.
+    BoundaryStateMismatch,
+}
+
+impl From<ScalarError> for TrajectoryError {
+    fn from(value: ScalarError) -> Self {
+        Self::Scalar(value)
+    }
+}
+
+impl From<PolyError> for TrajectoryError {
+    fn from(value: PolyError) -> Self {
+        Self::Polynomial(value)
+    }
+}
+
+impl From<GeometryError> for TrajectoryError {
+    fn from(value: GeometryError) -> Self {
+        Self::Geometry(value)
+    }
+}
+
+/// Independently verifies path coverage and continuous translational limits.
+///
+/// This initial verifier supports a constant holonomic heading and translation
+/// phases covering each segment exactly once. It does not certify differential
+/// drive, in-place turns, holds, or varying heading laws.
+pub fn verify_trajectory(
+    candidate: &Trajectory,
+    motion_limits: &MotionLimits,
+    config: VerificationConfig,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> VerifyOutcome {
+    let zero = match Rational::zero(limits) {
+        Ok(value) => value,
+        Err(_) => {
+            return VerifyOutcome::Undetermined {
+                reason: UnknownReason::NumericLimit,
+                work: budget.usage(),
+            };
+        }
+    };
+    let rest = BoundaryState {
+        velocity_x: zero.clone(),
+        velocity_y: zero.clone(),
+        acceleration_x: zero.clone(),
+        acceleration_y: zero,
+    };
+    let boundaries = BoundaryConditions {
+        start: rest.clone(),
+        end: rest,
+    };
+    verify_trajectory_with_boundaries(
+        candidate,
+        motion_limits,
+        &boundaries,
+        config,
+        limits,
+        budget,
+    )
+}
+
+/// Verifies a candidate against exact requested translational boundary states.
+///
+/// Non-rest boundaries are available for standalone kinematic references.
+/// Scheduler edge construction must independently require rest-to-rest state.
+pub fn verify_trajectory_with_boundaries(
+    candidate: &Trajectory,
+    motion_limits: &MotionLimits,
+    boundaries: &BoundaryConditions,
+    config: VerificationConfig,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> VerifyOutcome {
+    match verify_inner(candidate, motion_limits, boundaries, config, limits, budget) {
+        Ok(bounds) => VerifyOutcome::Certified {
+            trajectory: Box::new(CertifiedTrajectory {
+                trajectory: candidate.clone(),
+                boundaries: boundaries.clone(),
+            }),
+            bounds,
+        },
+        Err(VerifyError::Rejected(reason)) => VerifyOutcome::Rejected { reason },
+        Err(VerifyError::Unknown(reason)) => VerifyOutcome::Undetermined {
+            reason,
+            work: budget.usage(),
+        },
+    }
+}
+
+pub(crate) struct PhasePolynomials {
+    pub(crate) position_x: Polynomial,
+    pub(crate) position_y: Polynomial,
+    pub(crate) velocity_x: Polynomial,
+    pub(crate) velocity_y: Polynomial,
+    pub(crate) acceleration_x: Polynomial,
+    pub(crate) acceleration_y: Polynomial,
+    pub(crate) jerk_x: Polynomial,
+    pub(crate) jerk_y: Polynomial,
+}
+
+pub(crate) fn phase_polynomials(
+    path: &Path,
+    phase: &TranslationPhase,
+    tick_scale: &TickScale,
+    limits: NumericLimits,
+) -> Result<PhasePolynomials, TrajectoryError> {
+    let segment = path
+        .segments()
+        .get(phase.segment)
+        .ok_or(TrajectoryError::InvalidProgress)?;
+    let controls = segment.controls();
+    let path_x = BernsteinPolynomial::new(controls.iter().map(|point| point.x.clone()).collect())
+        .to_power(limits)?;
+    let path_y = BernsteinPolynomial::new(controls.iter().map(|point| point.y.clone()).collect())
+        .to_power(limits)?;
+    let progress = phase.progress.to_power(limits)?;
+    let position_x = path_x.compose(&progress, limits)?;
+    let position_y = path_y.compose(&progress, limits)?;
+    let seconds = phase
+        .duration_ticks
+        .checked_mul(tick_scale.seconds_per_tick(), limits)?;
+    let velocity_x = divide_polynomial(&position_x.derivative(limits)?, &seconds, limits)?;
+    let velocity_y = divide_polynomial(&position_y.derivative(limits)?, &seconds, limits)?;
+    let acceleration_x = divide_polynomial(&velocity_x.derivative(limits)?, &seconds, limits)?;
+    let acceleration_y = divide_polynomial(&velocity_y.derivative(limits)?, &seconds, limits)?;
+    let jerk_x = divide_polynomial(&acceleration_x.derivative(limits)?, &seconds, limits)?;
+    let jerk_y = divide_polynomial(&acceleration_y.derivative(limits)?, &seconds, limits)?;
+    Ok(PhasePolynomials {
+        position_x,
+        position_y,
+        velocity_x,
+        velocity_y,
+        acceleration_x,
+        acceleration_y,
+        jerk_x,
+        jerk_y,
+    })
+}
+
+fn divide_polynomial(
+    polynomial: &Polynomial,
+    divisor: &Rational,
+    limits: NumericLimits,
+) -> Result<Polynomial, TrajectoryError> {
+    let coefficients = polynomial
+        .coefficients()
+        .iter()
+        .map(|coefficient| coefficient.checked_div(divisor, limits))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Polynomial::new(coefficients))
+}
+
+#[allow(clippy::large_enum_variant)]
+enum VerifyError {
+    Rejected(VerifyFailure),
+    Unknown(UnknownReason),
+}
+
+#[allow(clippy::result_large_err)]
+fn verify_inner(
+    candidate: &Trajectory,
+    motion_limits: &MotionLimits,
+    boundaries: &BoundaryConditions,
+    config: VerificationConfig,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> Result<Vec<PhaseBounds>, VerifyError> {
+    motion_limits
+        .validate()
+        .map_err(|error| VerifyError::Rejected(VerifyFailure::Structural(error)))?;
+    if candidate.phases.len() != candidate.path.len()
+        || candidate
+            .phases
+            .iter()
+            .enumerate()
+            .any(|(index, phase)| phase.segment != index)
+    {
+        return Err(VerifyError::Rejected(VerifyFailure::PathCoverage));
+    }
+    let zero =
+        Rational::zero(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let one =
+        Rational::one(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let speed_limit = motion_limits
+        .linear_speed
+        .checked_mul(&motion_limits.linear_speed, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let acceleration_limit = motion_limits
+        .linear_acceleration
+        .checked_mul(&motion_limits.linear_acceleration, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let jerk_limit = motion_limits
+        .linear_jerk
+        .checked_mul(&motion_limits.linear_jerk, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let mut bounds = Vec::with_capacity(candidate.phases.len());
+    let mut verified_phases = Vec::with_capacity(candidate.phases.len());
+    for (phase_index, phase) in candidate.phases.iter().enumerate() {
+        if phase.duration_ticks <= zero {
+            return Err(VerifyError::Rejected(VerifyFailure::InvalidDuration {
+                phase: phase_index,
+            }));
+        }
+        let segment = candidate
+            .path
+            .segments()
+            .get(phase.segment)
+            .ok_or(VerifyError::Rejected(VerifyFailure::PathCoverage))?;
+        let regularity = match segment.regularity(limits, budget, config.max_depth) {
+            Ok(result) => result,
+            Err(GeometryError::Budget(_)) => {
+                return Err(VerifyError::Unknown(UnknownReason::BudgetExhausted));
+            }
+            Err(_) => return Err(VerifyError::Unknown(UnknownReason::NumericLimit)),
+        };
+        match regularity.proof {
+            crate::RegularityProof::Regular => {}
+            crate::RegularityProof::UnsupportedInteriorCusp { .. } => {
+                return Err(VerifyError::Rejected(
+                    VerifyFailure::UnsupportedInteriorCusp { phase: phase_index },
+                ));
+            }
+            crate::RegularityProof::UnknownRegularity => {
+                return Err(VerifyError::Unknown(UnknownReason::RefinementLimit));
+            }
+        }
+        if phase.progress.degree().unwrap_or(0) > 5
+            || phase.progress.controls().first() != Some(&zero)
+            || phase.progress.controls().last() != Some(&one)
+        {
+            return Err(VerifyError::Rejected(VerifyFailure::InvalidProgress {
+                phase: phase_index,
+            }));
+        }
+        let progress_power = phase
+            .progress
+            .to_power(limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let derivative = progress_power
+            .derivative(limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let derivative_controls = derivative
+            .to_bernstein(derivative.degree().unwrap_or(0), limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        if derivative_controls
+            .controls()
+            .iter()
+            .any(|control| control < &zero)
+        {
+            return Err(VerifyError::Rejected(VerifyFailure::InvalidProgress {
+                phase: phase_index,
+            }));
+        }
+        let polynomials = phase_polynomials(&candidate.path, phase, &candidate.tick_scale, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let speed_square = sum_squares(&polynomials.velocity_x, &polynomials.velocity_y, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let acceleration_square = sum_squares(
+            &polynomials.acceleration_x,
+            &polynomials.acceleration_y,
+            limits,
+        )
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let jerk_square = sum_squares(&polynomials.jerk_x, &polynomials.jerk_y, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let speed_bound = prove_upper_bound(
+            &speed_square,
+            &speed_limit,
+            phase_index,
+            KinematicQuantity::LinearSpeed,
+            config.max_depth,
+            limits,
+            budget,
+        )?;
+        let acceleration_bound = prove_upper_bound(
+            &acceleration_square,
+            &acceleration_limit,
+            phase_index,
+            KinematicQuantity::LinearAcceleration,
+            config.max_depth,
+            limits,
+            budget,
+        )?;
+        let jerk_bound = prove_upper_bound(
+            &jerk_square,
+            &jerk_limit,
+            phase_index,
+            KinematicQuantity::LinearJerk,
+            config.max_depth,
+            limits,
+            budget,
+        )?;
+        bounds.push(PhaseBounds {
+            phase: phase_index,
+            speed_squared: speed_bound,
+            acceleration_squared: acceleration_bound,
+            jerk_squared: jerk_bound,
+        });
+        verified_phases.push(polynomials);
+    }
+    let first = verified_phases
+        .first()
+        .ok_or(VerifyError::Rejected(VerifyFailure::PathCoverage))?;
+    if !matches_boundary(first, &boundaries.start, &zero, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+    {
+        return Err(VerifyError::Rejected(VerifyFailure::Structural(
+            TrajectoryError::BoundaryStateMismatch,
+        )));
+    }
+    let last = verified_phases
+        .last()
+        .ok_or(VerifyError::Rejected(VerifyFailure::PathCoverage))?;
+    if !matches_boundary(last, &boundaries.end, &one, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+    {
+        return Err(VerifyError::Rejected(VerifyFailure::Structural(
+            TrajectoryError::BoundaryStateMismatch,
+        )));
+    }
+    for pair in verified_phases.windows(2) {
+        let matches = phase_boundary_matches(&pair[0], &pair[1], limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        if !matches {
+            return Err(VerifyError::Rejected(VerifyFailure::Structural(
+                TrajectoryError::DiscontinuousJoin,
+            )));
+        }
+    }
+    Ok(bounds)
+}
+
+fn matches_boundary(
+    polynomials: &PhasePolynomials,
+    boundary: &BoundaryState,
+    at: &Rational,
+    limits: NumericLimits,
+) -> Result<bool, TrajectoryError> {
+    Ok(
+        polynomials.velocity_x.evaluate(at, limits)? == boundary.velocity_x
+            && polynomials.velocity_y.evaluate(at, limits)? == boundary.velocity_y
+            && polynomials.acceleration_x.evaluate(at, limits)? == boundary.acceleration_x
+            && polynomials.acceleration_y.evaluate(at, limits)? == boundary.acceleration_y,
+    )
+}
+
+fn phase_boundary_matches(
+    left: &PhasePolynomials,
+    right: &PhasePolynomials,
+    limits: NumericLimits,
+) -> Result<bool, TrajectoryError> {
+    let zero = Rational::zero(limits)?;
+    let one = Rational::one(limits)?;
+    let left_values = [
+        left.position_x.evaluate(&one, limits)?,
+        left.position_y.evaluate(&one, limits)?,
+        left.velocity_x.evaluate(&one, limits)?,
+        left.velocity_y.evaluate(&one, limits)?,
+        left.acceleration_x.evaluate(&one, limits)?,
+        left.acceleration_y.evaluate(&one, limits)?,
+    ];
+    let right_values = [
+        right.position_x.evaluate(&zero, limits)?,
+        right.position_y.evaluate(&zero, limits)?,
+        right.velocity_x.evaluate(&zero, limits)?,
+        right.velocity_y.evaluate(&zero, limits)?,
+        right.acceleration_x.evaluate(&zero, limits)?,
+        right.acceleration_y.evaluate(&zero, limits)?,
+    ];
+    Ok(left_values == right_values)
+}
+
+fn sum_squares(
+    x: &Polynomial,
+    y: &Polynomial,
+    limits: NumericLimits,
+) -> Result<Polynomial, TrajectoryError> {
+    Ok(x.checked_mul(x, limits)?
+        .checked_add(&y.checked_mul(y, limits)?, limits)?)
+}
+
+#[allow(clippy::result_large_err)]
+fn prove_upper_bound(
+    polynomial: &Polynomial,
+    limit_squared: &Rational,
+    phase: usize,
+    quantity: KinematicQuantity,
+    max_depth: u32,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> Result<Rational, VerifyError> {
+    let bernstein = polynomial
+        .to_bernstein(polynomial.degree().unwrap_or(0), limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    prove_bernstein_cell(
+        &bernstein,
+        limit_squared,
+        phase,
+        quantity,
+        0,
+        max_depth,
+        limits,
+        budget,
+    )
+}
+
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+fn prove_bernstein_cell(
+    polynomial: &BernsteinPolynomial,
+    limit_squared: &Rational,
+    phase: usize,
+    quantity: KinematicQuantity,
+    depth: u32,
+    max_depth: u32,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> Result<Rational, VerifyError> {
+    budget
+        .charge(BudgetKind::Subdivision)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::BudgetExhausted))?;
+    let upper = polynomial
+        .controls()
+        .iter()
+        .max()
+        .cloned()
+        .ok_or(VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    if upper <= *limit_squared {
+        return Ok(upper);
+    }
+    let midpoint = Rational::new(BigInt::from(1), BigInt::from(2), limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let witness = polynomial
+        .evaluate(&midpoint, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    if witness > *limit_squared {
+        return Err(VerifyError::Rejected(VerifyFailure::LimitViolation {
+            phase,
+            quantity,
+            at: midpoint,
+            value_squared: witness,
+            limit_squared: limit_squared.clone(),
+        }));
+    }
+    if depth >= max_depth {
+        return Err(VerifyError::Unknown(UnknownReason::RefinementLimit));
+    }
+    let (left, right) = polynomial
+        .split(&midpoint, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let left_upper = prove_bernstein_cell(
+        &left,
+        limit_squared,
+        phase,
+        quantity,
+        depth + 1,
+        max_depth,
+        limits,
+        budget,
+    )?;
+    let right_upper = prove_bernstein_cell(
+        &right,
+        limit_squared,
+        phase,
+        quantity,
+        depth + 1,
+        max_depth,
+        limits,
+        budget,
+    )?;
+    Ok(left_upper.max(right_upper))
+}

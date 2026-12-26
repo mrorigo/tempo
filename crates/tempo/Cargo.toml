@@ -17,3 +17,7 @@ num-traits.workspace = true
 
 [dev-dependencies]
 num-bigint.workspace = true
+
+[[bench]]
+name = "line_parameterization"
+harness = false

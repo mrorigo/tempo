@@ -7,9 +7,12 @@ on:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        toolchain: [1.85.0, stable]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
@@ -18,3 +21,5 @@ jobs:
       - run: cargo check -p tempo --no-default-features
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
+      - run: cargo test --workspace --release --all-features
+      - run: cargo doc --workspace --all-features --no-deps

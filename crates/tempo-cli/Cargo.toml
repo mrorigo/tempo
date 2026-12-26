@@ -8,6 +8,7 @@ license.workspace = true
 [[bin]]
 name = "tempo"
 path = "src/main.rs"
+doc = false
 
 [dependencies]
 tempo = { path = "../tempo", features = ["std"] }

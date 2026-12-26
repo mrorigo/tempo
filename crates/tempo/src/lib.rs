@@ -4,10 +4,40 @@
 
 extern crate alloc;
 
+mod export;
+mod geometry;
+mod interval;
+mod length;
+mod planner;
+mod polynomial;
 mod scalar;
+mod template;
+mod trajectory;
 mod units;
 mod work;
 
+pub use export::{
+    ExportCheckFailure, ExportCheckOutcome, ExportConfig, ExportFailure, ExportOutcome,
+    ExportPiece, ExportRotation, PoseApproximation, check_pose_approximation, export_trajectory,
+};
+pub use geometry::{
+    GeometryError, Path, PathLocation, Point2, RegularityProof, RegularityResult, Segment,
+};
+pub use interval::{IntervalError, RationalInterval, SqrtBracket};
+pub use length::{LengthBounds, LengthConfig, LengthError, SegmentLengthBounds, arc_length_bounds};
+pub use planner::{
+    DurationRequest, FlyThroughError, GenerateRequest, GenerationFailure, GenerationOutcome,
+    StopFailure, StopOutcome, StopRequest, flythrough_line_candidate, parameterize, plan_stop,
+    quintic_hermite_progress,
+};
+pub use polynomial::{BernsteinPolynomial, PolyError, Polynomial};
 pub use scalar::{NumericLimits, Rational, ScalarError};
+pub use template::{CanonicalNodePose, EdgeTemplate, ProfileId, TemplateError};
+pub use trajectory::{
+    BoundaryConditions, BoundarySide, BoundaryState, CertifiedTrajectory, Direction2,
+    KinematicQuantity, MotionLimits, PhaseBounds, StateAt, Trajectory, TrajectoryError,
+    TranslationPhase, UnknownReason, VerificationConfig, VerifyFailure, VerifyOutcome,
+    verify_trajectory, verify_trajectory_with_boundaries,
+};
 pub use units::{FrameId, LengthUnit, TickScale, UnitError};
 pub use work::{BudgetKind, WorkBudget, WorkError};

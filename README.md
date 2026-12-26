@@ -1,17 +1,19 @@
 # Tempo
 
-Tempo is a deterministic Rust library for certified time parameterization of a
-prescribed planar path. It preserves path geometry and separates mathematical
-kinematic guarantees from collision checking, physical reachability, and
-execution authority. See [docs/SPEC.md](docs/SPEC.md) for the normative draft
-and [docs/PLAN.md](docs/PLAN.md) for staged implementation work.
+Tempo is a deterministic Rust library for exact planar path geometry,
+time-polynomial motion, continuous translational kinematic checks, and
+conservative cubic/chart interchange. It preserves path geometry and separates
+mathematical kinematic guarantees from collision checking, physical
+reachability, and execution authority. The implementation is an incomplete
+subset of the normative draft; see [docs/PLAN.md](docs/PLAN.md) for current
+stage status and [docs/USER-GUIDE.md](docs/USER-GUIDE.md) for supported use.
 
 ## Workspace
 
 - `crates/tempo` is the integration-neutral core library. It defaults to
   `no_std + alloc` and forbids unsafe code.
-- `crates/tempo-cli` is the standard-library command-line shell. User-facing
-  commands are added in Stage 3.
+- `crates/tempo-cli` is a standard-library shell; request parsing and user
+  commands are not implemented yet.
 
 The core's initial numeric policy accepts rational numerator and denominator
 components up to 64 bits, normalized intermediate components up to 512 bits,
