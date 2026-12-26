@@ -133,13 +133,12 @@ pub fn quintic_hermite_progress(
     ]))
 }
 
-/// Builds the deterministic non-stop candidate for connected positively
-/// collinear line segments.
+/// Compatibility entry point for the deterministic line/cubic fly-through
+/// candidate builder.
 ///
-/// It uses `c = min(||G_i||_1 / B_i) / 4` and zero normalized endpoint
-/// accelerations. Every path segment must be a line and every interior join
-/// must have the same forward tangent direction. The returned candidate still
-/// requires independent certification with [`verify_trajectory`].
+/// New code should call [`flythrough_candidate`] directly. The resulting
+/// candidate still requires independent certification with
+/// [`verify_trajectory`].
 ///
 /// # Errors
 ///
@@ -152,87 +151,190 @@ pub fn flythrough_line_candidate(
     base_ticks: &[u64],
     limits: NumericLimits,
 ) -> Result<Trajectory, FlyThroughError> {
+    flythrough_candidate(path, heading, tick_scale, base_ticks, limits)
+}
+
+/// Constructs a deterministic Hermite fly-through candidate for line and cubic
+/// segments with compatible exact endpoint kinematics.
+///
+/// Every internal join receives a positive rational tangent velocity. The
+/// right-side progress acceleration is solved so world acceleration agrees
+/// exactly with the left side; the resulting quintics are still candidates
+/// and must pass [`verify_trajectory`](crate::verify_trajectory).
+///
+/// # Errors
+///
+/// Returns [`FlyThroughError::InvalidDurations`] for invalid timing,
+/// [`FlyThroughError::IncompatibleJoin`] for non-collinear tangents or
+/// incompatible endpoint curvature, or an arithmetic error.
+pub fn flythrough_candidate(
+    path: &Path,
+    heading: Direction2,
+    tick_scale: TickScale,
+    base_ticks: &[u64],
+    limits: NumericLimits,
+) -> Result<Trajectory, FlyThroughError> {
     if base_ticks.len() != path.len() || base_ticks.contains(&0) {
         return Err(FlyThroughError::InvalidDurations);
     }
-    let mut vectors = Vec::with_capacity(path.len());
-    let mut l1_lengths = Vec::with_capacity(path.len());
-    for (index, segment) in path.segments().iter().enumerate() {
-        let points = match segment {
-            crate::Segment::Line(points) => points,
-            crate::Segment::CubicBezier(_) => {
-                return Err(FlyThroughError::UnsupportedSegment { segment: index });
-            }
-        };
-        let dx = points[1].x.checked_sub(&points[0].x, limits)?;
-        let dy = points[1].y.checked_sub(&points[0].y, limits)?;
-        let l1 = dx
-            .checked_abs(limits)?
-            .checked_add(&dy.checked_abs(limits)?, limits)?;
-        vectors.push((dx, dy));
-        l1_lengths.push(l1);
-    }
-    for index in 0..vectors.len().saturating_sub(1) {
-        let (left_x, left_y) = &vectors[index];
-        let (right_x, right_y) = &vectors[index + 1];
-        let cross = left_x
-            .checked_mul(right_y, limits)?
-            .checked_sub(&left_y.checked_mul(right_x, limits)?, limits)?;
-        let dot = left_x
-            .checked_mul(right_x, limits)?
-            .checked_add(&left_y.checked_mul(right_y, limits)?, limits)?;
-        if !cross.is_zero() || !dot.numerator().is_positive() {
-            return Err(FlyThroughError::IncompatibleJoin { boundary: index });
-        }
-    }
-    let mut minimum_rate = None;
-    for (length, ticks) in l1_lengths.iter().zip(base_ticks) {
-        let rate = length.checked_div(&integer(*ticks, limits)?, limits)?;
-        minimum_rate =
-            Some(minimum_rate.map_or(rate.clone(), |current: Rational| current.min(rate)));
-    }
-    let four = integer(4, limits)?;
-    let common_speed = minimum_rate
-        .ok_or(FlyThroughError::InvalidDurations)?
-        .checked_div(&four, limits)?;
     let zero = Rational::zero(limits)?;
-    let mut phases = Vec::with_capacity(path.len());
-    for (index, (length, ticks)) in l1_lengths.iter().zip(base_ticks).enumerate() {
-        let base_duration = integer(*ticks, limits)?;
-        let slope = common_speed
-            .checked_mul(&base_duration, limits)?
-            .checked_div(length, limits)?;
-        let start_slope = if index == 0 { &zero } else { &slope };
-        let end_slope = if index + 1 == path.len() {
-            &zero
+    let one = Rational::one(limits)?;
+    let four = integer(4, limits)?;
+    let durations = base_ticks
+        .iter()
+        .map(|ticks| {
+            integer(*ticks, limits)?
+                .checked_mul(tick_scale.seconds_per_tick(), limits)
+                .map_err(FlyThroughError::from)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut start_rates = alloc::vec![zero.clone(); path.len()];
+    let mut end_rates = alloc::vec![zero.clone(); path.len()];
+    let mut start_accelerations = alloc::vec![zero.clone(); path.len()];
+    let mut end_accelerations = alloc::vec![zero.clone(); path.len()];
+    for boundary in 0..path.len().saturating_sub(1) {
+        let (left_tangent, left_second) =
+            endpoint_kinematics(&path.segments()[boundary], &one, limits)?;
+        let (right_tangent, right_second) =
+            endpoint_kinematics(&path.segments()[boundary + 1], &zero, limits)?;
+        if (left_tangent.0.is_zero() && left_tangent.1.is_zero())
+            || (right_tangent.0.is_zero() && right_tangent.1.is_zero())
+        {
+            return Err(FlyThroughError::IncompatibleJoin { boundary });
+        }
+        let cross = left_tangent
+            .0
+            .checked_mul(&right_tangent.1, limits)?
+            .checked_sub(
+                &left_tangent.1.checked_mul(&right_tangent.0, limits)?,
+                limits,
+            )?;
+        let dot = left_tangent
+            .0
+            .checked_mul(&right_tangent.0, limits)?
+            .checked_add(
+                &left_tangent.1.checked_mul(&right_tangent.1, limits)?,
+                limits,
+            )?;
+        if !cross.is_zero() || !dot.numerator().is_positive() {
+            return Err(FlyThroughError::IncompatibleJoin { boundary });
+        }
+        let tangent_scale = if !left_tangent.0.is_zero() {
+            right_tangent.0.checked_div(&left_tangent.0, limits)?
         } else {
-            &slope
+            right_tangent.1.checked_div(&left_tangent.1, limits)?
         };
-        let progress = quintic_hermite_progress(start_slope, &zero, end_slope, &zero, limits)?;
+        if !tangent_scale.numerator().is_positive() {
+            return Err(FlyThroughError::IncompatibleJoin { boundary });
+        }
+        let left_rate_cap =
+            one.checked_div(&four.checked_mul(&durations[boundary], limits)?, limits)?;
+        let right_rate_cap = tangent_scale
+            .checked_div(&four.checked_mul(&durations[boundary + 1], limits)?, limits)?;
+        let left_rate = left_rate_cap.min(right_rate_cap);
+        let right_rate = left_rate.checked_div(&tangent_scale, limits)?;
+        let left_rate_squared = left_rate.checked_mul(&left_rate, limits)?;
+        let right_rate_squared = right_rate.checked_mul(&right_rate, limits)?;
+        let common_acceleration_x = left_second.0.checked_mul(&left_rate_squared, limits)?;
+        let common_acceleration_y = left_second.1.checked_mul(&left_rate_squared, limits)?;
+        let progress_acceleration = if !right_tangent.0.is_zero() {
+            common_acceleration_x
+                .checked_sub(
+                    &right_second.0.checked_mul(&right_rate_squared, limits)?,
+                    limits,
+                )?
+                .checked_div(&right_tangent.0, limits)?
+        } else {
+            common_acceleration_y
+                .checked_sub(
+                    &right_second.1.checked_mul(&right_rate_squared, limits)?,
+                    limits,
+                )?
+                .checked_div(&right_tangent.1, limits)?
+        };
+        let right_acceleration_x = right_second
+            .0
+            .checked_mul(&right_rate_squared, limits)?
+            .checked_add(
+                &right_tangent
+                    .0
+                    .checked_mul(&progress_acceleration, limits)?,
+                limits,
+            )?;
+        let right_acceleration_y = right_second
+            .1
+            .checked_mul(&right_rate_squared, limits)?
+            .checked_add(
+                &right_tangent
+                    .1
+                    .checked_mul(&progress_acceleration, limits)?,
+                limits,
+            )?;
+        if right_acceleration_x != common_acceleration_x
+            || right_acceleration_y != common_acceleration_y
+        {
+            return Err(FlyThroughError::IncompatibleJoin { boundary });
+        }
+        end_rates[boundary] = left_rate;
+        start_rates[boundary + 1] = right_rate;
+        end_accelerations[boundary] = zero.clone();
+        start_accelerations[boundary + 1] = progress_acceleration;
+    }
+    let mut phases = Vec::with_capacity(path.len());
+    for (index, ticks) in base_ticks.iter().enumerate() {
+        let normalized_start_rate = start_rates[index].checked_mul(&durations[index], limits)?;
+        let normalized_end_rate = end_rates[index].checked_mul(&durations[index], limits)?;
+        let duration_squared = durations[index].checked_mul(&durations[index], limits)?;
+        let normalized_start_acceleration =
+            start_accelerations[index].checked_mul(&duration_squared, limits)?;
+        let normalized_end_acceleration =
+            end_accelerations[index].checked_mul(&duration_squared, limits)?;
+        let progress = quintic_hermite_progress(
+            &normalized_start_rate,
+            &normalized_start_acceleration,
+            &normalized_end_rate,
+            &normalized_end_acceleration,
+            limits,
+        )?;
         phases.push(TranslationPhase {
             segment: index,
             progress,
-            duration_ticks: base_duration,
+            duration_ticks: integer(*ticks, limits)?,
         });
     }
     Ok(Trajectory::new(path.clone(), heading, tick_scale, phases))
 }
 
-/// Errors while constructing a finite fly-through line candidate.
+type ExactVector2 = (Rational, Rational);
+
+fn endpoint_kinematics(
+    segment: &crate::Segment,
+    at: &Rational,
+    limits: NumericLimits,
+) -> Result<(ExactVector2, ExactVector2), FlyThroughError> {
+    let (dx, dy) = segment.derivative_polynomials(limits)?;
+    let hx = dx.derivative(limits)?;
+    let hy = dy.derivative(limits)?;
+    Ok((
+        (dx.evaluate(at, limits)?, dy.evaluate(at, limits)?),
+        (hx.evaluate(at, limits)?, hy.evaluate(at, limits)?),
+    ))
+}
+
+/// Errors while constructing a finite line/cubic fly-through candidate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FlyThroughError {
     /// One or more phase durations are zero or the duration count mismatches path.
     InvalidDurations,
-    /// A cubic segment is not supported by this line-specialized construction.
-    UnsupportedSegment {
-        /// Original segment index.
-        segment: usize,
-    },
-    /// A non-stop boundary is not positively collinear.
+    /// A non-stop boundary has incompatible tangent direction or curvature.
     IncompatibleJoin {
         /// Boundary index between adjacent segments.
         boundary: usize,
     },
+    /// Geometry or exact polynomial evaluation failed.
+    Geometry(crate::GeometryError),
+    /// Polynomial endpoint evaluation failed.
+    Polynomial(crate::PolyError),
     /// Exact arithmetic failed.
     Scalar(crate::ScalarError),
 }
@@ -548,6 +650,18 @@ pub fn plan_stop(request: &StopRequest, budget: &mut WorkBudget) -> StopOutcome 
 impl From<crate::ScalarError> for FlyThroughError {
     fn from(value: crate::ScalarError) -> Self {
         Self::Scalar(value)
+    }
+}
+
+impl From<crate::GeometryError> for FlyThroughError {
+    fn from(value: crate::GeometryError) -> Self {
+        Self::Geometry(value)
+    }
+}
+
+impl From<crate::PolyError> for FlyThroughError {
+    fn from(value: crate::PolyError) -> Self {
+        Self::Polynomial(value)
     }
 }
 

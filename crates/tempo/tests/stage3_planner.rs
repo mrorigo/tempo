@@ -2,8 +2,8 @@ use num_bigint::BigInt;
 use tempo::{
     BoundarySide, Direction2, DurationRequest, GenerateRequest, GenerationOutcome, MotionLimits,
     NumericLimits, Path, PathLocation, Point2, Rational, Segment, StopOutcome, StopRequest,
-    TickScale, VerificationConfig, VerifyOutcome, WorkBudget, flythrough_line_candidate,
-    parameterize, plan_stop, verify_trajectory,
+    TickScale, VerificationConfig, VerifyOutcome, WorkBudget, flythrough_candidate,
+    flythrough_line_candidate, parameterize, plan_stop, verify_trajectory,
 };
 
 fn limits() -> NumericLimits {
@@ -143,6 +143,91 @@ fn noncollinear_mandatory_flythrough_is_rejected_without_geometry_repair() {
     let heading = Direction2::new(q(1, 1), q(0, 1)).expect("heading");
     let scale = TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("scale");
     assert!(flythrough_line_candidate(&path, heading, scale, &[1, 1], limits()).is_err());
+}
+
+#[test]
+fn cubic_join_solves_exact_tangent_and_acceleration_continuity() {
+    let path = Path::new(
+        vec![
+            Segment::CubicBezier([
+                Point2::new(q(0, 1), q(0, 1)),
+                Point2::new(q(1, 3), q(0, 1)),
+                Point2::new(q(2, 3), q(1, 3)),
+                Point2::new(q(1, 1), q(1, 1)),
+            ]),
+            Segment::CubicBezier([
+                Point2::new(q(1, 1), q(1, 1)),
+                Point2::new(q(4, 3), q(5, 3)),
+                Point2::new(q(5, 3), q(8, 3)),
+                Point2::new(q(2, 1), q(4, 1)),
+            ]),
+        ],
+        limits(),
+    )
+    .expect("connected cubic path");
+    let heading = Direction2::new(q(1, 1), q(0, 1)).expect("heading");
+    let scale = TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("scale");
+    let candidate = flythrough_candidate(&path, heading, scale, &[1, 1], limits())
+        .expect("compatible cubic join");
+    let left = candidate
+        .sample_with_side(&q(1, 1), BoundarySide::Left, limits())
+        .expect("left join state");
+    let right = candidate
+        .sample_with_side(&q(1, 1), BoundarySide::Right, limits())
+        .expect("right join state");
+    assert_eq!(left.velocity_x, right.velocity_x);
+    assert_eq!(left.velocity_y, right.velocity_y);
+    assert_eq!(left.acceleration_x, right.acceleration_x);
+    assert_eq!(left.acceleration_y, right.acceleration_y);
+    assert_eq!(left.velocity_x, q(1, 4));
+    assert_eq!(left.velocity_y, q(1, 2));
+    assert_eq!(left.acceleration_x, q(0, 1));
+    assert_eq!(left.acceleration_y, q(1, 8));
+
+    let mut budget = WorkBudget::new(0, 100_000, 0, 0);
+    let result = verify_trajectory(
+        &candidate,
+        &MotionLimits {
+            linear_speed: q(10, 1),
+            linear_acceleration: q(100, 1),
+            linear_jerk: q(1000000, 1),
+            angular_speed: q(1, 1),
+            angular_acceleration: q(1, 1),
+            angular_jerk: q(1, 1),
+        },
+        VerificationConfig { max_depth: 50 },
+        limits(),
+        &mut budget,
+    );
+    assert!(
+        matches!(result, VerifyOutcome::Certified { .. }),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn cubic_join_rejects_mismatched_endpoint_curvature() {
+    let segments = vec![
+        Segment::CubicBezier([
+            Point2::new(q(0, 1), q(0, 1)),
+            Point2::new(q(1, 3), q(0, 1)),
+            Point2::new(q(2, 3), q(1, 3)),
+            Point2::new(q(1, 1), q(1, 1)),
+        ]),
+        Segment::CubicBezier([
+            Point2::new(q(1, 1), q(1, 1)),
+            Point2::new(q(4, 3), q(5, 3)),
+            Point2::new(q(5, 3), q(3, 1)),
+            Point2::new(q(2, 1), q(4, 1)),
+        ]),
+    ];
+    let path = Path::new(segments, limits()).expect("connected cubic path");
+    let heading = Direction2::new(q(1, 1), q(0, 1)).expect("heading");
+    let scale = TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("scale");
+    assert!(matches!(
+        flythrough_candidate(&path, heading, scale, &[1, 1], limits()),
+        Err(tempo::FlyThroughError::IncompatibleJoin { boundary: 0 })
+    ));
 }
 
 #[test]

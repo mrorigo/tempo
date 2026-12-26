@@ -18,8 +18,9 @@ limited cubic/chart interchange. The CLI accepts version 1 JSON requests for the
    supplied approximation.
 
 The baseline generator uses one rest-to-rest quintic per original segment and
-stops at every segment boundary. A line-only fly-through constructor is
-available separately and still requires independent verification.
+stops at every segment boundary. A deterministic line/cubic fly-through constructor is available separately. It
+requires compatible tangent direction and endpoint curvature, and still requires
+independent verification.
 
 ## Limits
 

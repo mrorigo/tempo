@@ -27,8 +27,8 @@ pub use interval::{IntervalError, RationalInterval, SqrtBracket};
 pub use length::{LengthBounds, LengthConfig, LengthError, SegmentLengthBounds, arc_length_bounds};
 pub use planner::{
     DurationRequest, FlyThroughError, GenerateRequest, GenerationFailure, GenerationOutcome,
-    StopFailure, StopOutcome, StopRequest, flythrough_line_candidate, parameterize, plan_stop,
-    quintic_hermite_progress,
+    StopFailure, StopOutcome, StopRequest, flythrough_candidate, flythrough_line_candidate,
+    parameterize, plan_stop, quintic_hermite_progress,
 };
 pub use polynomial::{BernsteinPolynomial, PolyError, Polynomial};
 pub use scalar::{NumericLimits, Rational, ScalarError};
