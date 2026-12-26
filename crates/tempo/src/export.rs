@@ -82,8 +82,6 @@ pub enum ExportOutcome {
 pub enum ExportFailure {
     /// The exporter supports only a constant rational heading per trajectory.
     UnsupportedHeadingLaw,
-    /// The exporter does not yet include stationary hold intervals.
-    UnsupportedHoldPhase,
     /// The exporter does not yet include in-place rotation intervals.
     UnsupportedRotationPhase,
     /// No rational chart grid point met the requested angle error.
@@ -114,8 +112,6 @@ pub enum ExportCheckFailure {
     SourceMismatch,
     /// The checker does not support a variable source heading.
     UnsupportedHeadingLaw,
-    /// The checker does not yet include stationary hold intervals.
-    UnsupportedHoldPhase,
     /// The checker does not yet include in-place rotation intervals.
     UnsupportedRotationPhase,
     /// Piece times do not cover the source domain contiguously.
@@ -182,11 +178,6 @@ fn check_export_inner(
     if source.has_rotations() {
         return Err(CheckError::Rejected(
             ExportCheckFailure::UnsupportedRotationPhase,
-        ));
-    }
-    if source.has_holds() {
-        return Err(CheckError::Rejected(
-            ExportCheckFailure::UnsupportedHoldPhase,
         ));
     }
     if !source.has_constant_heading() {
@@ -374,40 +365,94 @@ fn source_cell_polynomials(
     limits: NumericLimits,
 ) -> Result<(Polynomial, Polynomial, Rational, Rational), crate::TrajectoryError> {
     let mut phase_start = Rational::zero(limits)?;
-    for phase in source.phases() {
-        let phase_end = phase_start.checked_add(&phase.duration_ticks, limits)?;
+    let zero = Rational::zero(limits)?;
+    let one = Rational::one(limits)?;
+    for scheduled in export_schedule(source) {
+        let duration = scheduled.duration_ticks();
+        let phase_end = phase_start.checked_add(duration, limits)?;
         if piece.time_start >= phase_start && piece.time_end <= phase_end {
-            let local_start = piece
-                .time_start
-                .checked_sub(&phase_start, limits)?
-                .checked_div(&phase.duration_ticks, limits)?;
-            let local_end = piece
-                .time_end
-                .checked_sub(&phase_start, limits)?
-                .checked_div(&phase.duration_ticks, limits)?;
-            let segment = source
-                .path()
-                .segments()
-                .get(phase.segment)
-                .ok_or(crate::TrajectoryError::InvalidProgress)?;
-            let controls = segment.controls();
-            let path_x =
-                BernsteinPolynomial::new(controls.iter().map(|point| point.x.clone()).collect())
+            match scheduled {
+                ExportPhase::Translation(phase) => {
+                    let local_start = piece
+                        .time_start
+                        .checked_sub(&phase_start, limits)?
+                        .checked_div(duration, limits)?;
+                    let local_end = piece
+                        .time_end
+                        .checked_sub(&phase_start, limits)?
+                        .checked_div(duration, limits)?;
+                    let segment = source
+                        .path()
+                        .segments()
+                        .get(phase.segment)
+                        .ok_or(crate::TrajectoryError::InvalidProgress)?;
+                    let controls = segment.controls();
+                    let path_x = BernsteinPolynomial::new(
+                        controls.iter().map(|point| point.x.clone()).collect(),
+                    )
                     .to_power(limits)?;
-            let path_y =
-                BernsteinPolynomial::new(controls.iter().map(|point| point.y.clone()).collect())
+                    let path_y = BernsteinPolynomial::new(
+                        controls.iter().map(|point| point.y.clone()).collect(),
+                    )
                     .to_power(limits)?;
-            let progress = phase.progress.to_power(limits)?;
-            return Ok((
-                path_x.compose(&progress, limits)?,
-                path_y.compose(&progress, limits)?,
-                local_start,
-                local_end,
-            ));
+                    let progress = phase.progress.to_power(limits)?;
+                    return Ok((
+                        path_x.compose(&progress, limits)?,
+                        path_y.compose(&progress, limits)?,
+                        local_start,
+                        local_end,
+                    ));
+                }
+                ExportPhase::Hold(_) => {
+                    let state = source.sample(&phase_start, limits)?;
+                    return Ok((
+                        Polynomial::new(alloc::vec![state.position.x]),
+                        Polynomial::new(alloc::vec![state.position.y]),
+                        zero,
+                        one,
+                    ));
+                }
+            }
         }
         phase_start = phase_end;
     }
     Err(crate::TrajectoryError::TimeOutOfRange)
+}
+
+enum ExportPhase<'a> {
+    Translation(&'a crate::TranslationPhase),
+    Hold(&'a crate::HoldPhase),
+}
+
+impl ExportPhase<'_> {
+    fn duration_ticks(&self) -> &Rational {
+        match self {
+            Self::Translation(phase) => &phase.duration_ticks,
+            Self::Hold(hold) => &hold.duration_ticks,
+        }
+    }
+}
+
+fn export_schedule(source: &Trajectory) -> Vec<ExportPhase<'_>> {
+    let mut schedule = Vec::with_capacity(source.phases().len() + source.holds().len());
+    schedule.extend(
+        source
+            .holds()
+            .iter()
+            .filter(|hold| hold.after_segment.is_none())
+            .map(ExportPhase::Hold),
+    );
+    for (index, phase) in source.phases().iter().enumerate() {
+        schedule.push(ExportPhase::Translation(phase));
+        schedule.extend(
+            source
+                .holds()
+                .iter()
+                .filter(|hold| hold.after_segment == Some(index))
+                .map(ExportPhase::Hold),
+        );
+    }
+    schedule
 }
 
 fn rotation_vector(
@@ -449,11 +494,6 @@ fn export_inner(
             ExportFailure::UnsupportedRotationPhase,
         ));
     }
-    if source.has_holds() {
-        return Err(ExportError::Uncertified(
-            ExportFailure::UnsupportedHoldPhase,
-        ));
-    }
     if !source.has_constant_heading() {
         return Err(ExportError::Uncertified(
             ExportFailure::UnsupportedHeadingLaw,
@@ -476,51 +516,81 @@ fn export_inner(
     )?;
     let mut pieces = Vec::new();
     let mut phase_start = Rational::zero(limits).map_err(numeric_error)?;
-    for phase in source.phases() {
-        let progress = phase.progress.to_power(limits).map_err(|error| {
-            ExportError::Uncertified(ExportFailure::Numeric(error.into_scalar()))
-        })?;
-        let segment = source
-            .path()
-            .segments()
-            .get(phase.segment)
-            .ok_or(ExportError::Uncertified(ExportFailure::PositionTolerance))?;
-        let controls = segment.controls();
-        let path_x =
-            BernsteinPolynomial::new(controls.iter().map(|point| point.x.clone()).collect())
+    for scheduled in export_schedule(source) {
+        match scheduled {
+            ExportPhase::Translation(phase) => {
+                let progress = phase.progress.to_power(limits).map_err(|error| {
+                    ExportError::Uncertified(ExportFailure::Numeric(error.into_scalar()))
+                })?;
+                let segment = source
+                    .path()
+                    .segments()
+                    .get(phase.segment)
+                    .ok_or(ExportError::Uncertified(ExportFailure::PositionTolerance))?;
+                let controls = segment.controls();
+                let path_x = BernsteinPolynomial::new(
+                    controls.iter().map(|point| point.x.clone()).collect(),
+                )
                 .to_power(limits)
                 .map_err(|error| {
                     ExportError::Uncertified(ExportFailure::Numeric(error.into_scalar()))
                 })?;
-        let path_y =
-            BernsteinPolynomial::new(controls.iter().map(|point| point.y.clone()).collect())
+                let path_y = BernsteinPolynomial::new(
+                    controls.iter().map(|point| point.y.clone()).collect(),
+                )
                 .to_power(limits)
                 .map_err(|error| {
                     ExportError::Uncertified(ExportFailure::Numeric(error.into_scalar()))
                 })?;
-        let x = path_x.compose(&progress, limits).map_err(|error| {
-            ExportError::Uncertified(ExportFailure::Numeric(error.into_scalar()))
-        })?;
-        let y = path_y.compose(&progress, limits).map_err(|error| {
-            ExportError::Uncertified(ExportFailure::Numeric(error.into_scalar()))
-        })?;
-        export_cell(
-            &x,
-            &y,
-            &phase_start,
-            &phase.duration_ticks,
-            &rotation,
-            &angle_error,
-            &config.max_position_error,
-            0,
-            config,
-            limits,
-            budget,
-            &mut pieces,
-        )?;
-        phase_start = phase_start
-            .checked_add(&phase.duration_ticks, limits)
-            .map_err(numeric_error)?;
+                let x = path_x.compose(&progress, limits).map_err(|error| {
+                    ExportError::Uncertified(ExportFailure::Numeric(error.into_scalar()))
+                })?;
+                let y = path_y.compose(&progress, limits).map_err(|error| {
+                    ExportError::Uncertified(ExportFailure::Numeric(error.into_scalar()))
+                })?;
+                export_cell(
+                    &x,
+                    &y,
+                    &phase_start,
+                    &phase.duration_ticks,
+                    &rotation,
+                    &angle_error,
+                    &config.max_position_error,
+                    0,
+                    config,
+                    limits,
+                    budget,
+                    &mut pieces,
+                )?;
+                phase_start = phase_start
+                    .checked_add(&phase.duration_ticks, limits)
+                    .map_err(numeric_error)?;
+            }
+            ExportPhase::Hold(hold) => {
+                let state = source
+                    .sample(&phase_start, limits)
+                    .map_err(|_| ExportError::Uncertified(ExportFailure::PositionTolerance))?;
+                let x = Polynomial::new(alloc::vec![state.position.x]);
+                let y = Polynomial::new(alloc::vec![state.position.y]);
+                export_cell(
+                    &x,
+                    &y,
+                    &phase_start,
+                    &hold.duration_ticks,
+                    &rotation,
+                    &angle_error,
+                    &config.max_position_error,
+                    0,
+                    config,
+                    limits,
+                    budget,
+                    &mut pieces,
+                )?;
+                phase_start = phase_start
+                    .checked_add(&hold.duration_ticks, limits)
+                    .map_err(numeric_error)?;
+            }
+        }
     }
     let global_position_error = pieces
         .iter()

@@ -1,14 +1,14 @@
 use num_bigint::BigInt;
 use tempo::{
     BernsteinPolynomial, BoundarySide, DifferentialDrive, DifferentialDriveVerifyFailure,
-    DifferentialDriveVerifyOutcome, Direction2, DriveDirection, DurationRequest, ExportConfig,
-    ExportFailure, ExportOutcome, GenerateRequest, GenerationOutcome, HeadingLaw, HoldPhase,
-    KnotConstraint, KnotStopPolicy, MotionLimits, NumericLimits, Path, PathLocation, Point2,
-    Rational, RotatePhase, Segment, StopOutcome, StopRequest, TickScale, Trajectory,
-    TranslationPhase, VerificationConfig, VerifyOutcome, WheelLimits, WorkBudget,
-    dilate_rest_phase_block, export_trajectory, flythrough_candidate, flythrough_line_candidate,
-    parameterize, plan_stop, uniformly_dilate_candidate, verify_differential_drive_trajectory,
-    verify_trajectory,
+    DifferentialDriveVerifyOutcome, Direction2, DriveDirection, DurationRequest,
+    ExportCheckOutcome, ExportConfig, ExportFailure, ExportOutcome, GenerateRequest,
+    GenerationOutcome, HeadingLaw, HoldPhase, KnotConstraint, KnotStopPolicy, MotionLimits,
+    NumericLimits, Path, PathLocation, Point2, Rational, RotatePhase, Segment, StopOutcome,
+    StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome,
+    WheelLimits, WorkBudget, check_pose_approximation, dilate_rest_phase_block, export_trajectory,
+    flythrough_candidate, flythrough_line_candidate, parameterize, plan_stop,
+    uniformly_dilate_candidate, verify_differential_drive_trajectory, verify_trajectory,
 };
 
 fn limits() -> NumericLimits {
@@ -413,11 +413,33 @@ fn explicit_knot_hold_is_sampled_verified_and_keeps_fixed_duration_when_dilated(
             max_depth: 12,
         },
         limits(),
-        &mut WorkBudget::new(0, 100_000, 0, 0),
+        &mut WorkBudget::new(0, 100_000, 0, 100_000),
     );
+    let approximation = match export {
+        ExportOutcome::Certified(approximation) => approximation,
+        other => panic!("expected hold occupancy export, got {other:?}"),
+    };
+    assert!(approximation.pieces.iter().any(|piece| {
+        piece.time_start == q(2, 1)
+            && piece.time_end == q(5, 1)
+            && piece.translation[0].x == q(10, 1)
+            && piece.translation[3].x == q(10, 1)
+    }));
     assert!(matches!(
-        export,
-        ExportOutcome::Uncertified(ExportFailure::UnsupportedHoldPhase)
+        check_pose_approximation(
+            &certified,
+            &approximation,
+            &ExportConfig {
+                max_position_error: q(1, 100),
+                max_angle_error: q(1, 100),
+                max_pieces: 64,
+                chart_resolution: 64,
+                max_depth: 12,
+            },
+            limits(),
+            &mut WorkBudget::new(0, 100_000, 0, 100_000),
+        ),
+        ExportCheckOutcome::Certified
     ));
 
     let dilated = uniformly_dilate_candidate(&candidate, 2, limits()).expect("dilate motion");

@@ -101,7 +101,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 5 — certified export and scheduler templates
 
-**Status:** Partial. Constant-heading time-aligned cubic/chart export, a rechecking function, and a minimal fixed-duration edge wrapper are present. The limited version 1 CLI DTO binds frame, unit, vehicle kind, and source path identity. A limited version 1 export DTO and CLI command are present and recheck each produced approximation. Uncertainty/profile validation, export certificate records, heterogeneous profile alignment, and actual ecosystem adapters remain absent.
+**Status:** Partial. Constant-heading time-aligned cubic/chart export, including fixed holds, a rechecking function, and a minimal fixed-duration edge wrapper are present. Rotations and variable heading remain unsupported. The limited version 1 CLI DTO binds frame, unit, vehicle kind, and source path identity. A limited version 1 export DTO and CLI command are present and recheck each produced approximation. Uncertainty/profile validation, export certificate records, heterogeneous profile alignment, and actual ecosystem adapters remain absent.
 
 **Scope**
 
