@@ -42,10 +42,11 @@ pub use template::{CanonicalNodePose, EdgeTemplate, ProfileId, TemplateError};
 pub use trajectory::{
     AxisLimits, AxisQuantity, BoundaryConditions, BoundarySide, BoundaryState, CertifiedTrajectory,
     CoordinateAxis, DifferentialDriveVerifyFailure, DifferentialDriveVerifyOutcome, Direction2,
-    HeadingLaw, HoldPhase, KinematicQuantity, MotionLimits, PhaseBounds, RotatePhase, SignedLimit,
-    StateAt, Trajectory, TrajectoryError, TranslationPhase, UnknownReason, VerificationConfig,
-    VerifyFailure, VerifyOutcome, verify_differential_drive_trajectory, verify_trajectory,
-    verify_trajectory_with_axis_limits, verify_trajectory_with_boundaries,
+    HeadingLaw, HoldPhase, KinematicQuantity, KnotConstraint, KnotStopPolicy, MotionLimits,
+    PhaseBounds, RotatePhase, SignedLimit, StateAt, Trajectory, TrajectoryError, TranslationPhase,
+    UnknownReason, VerificationConfig, VerifyFailure, VerifyOutcome,
+    verify_differential_drive_trajectory, verify_trajectory, verify_trajectory_with_axis_limits,
+    verify_trajectory_with_boundaries,
 };
 pub use units::{FrameId, LengthUnit, TickScale, UnitError};
 pub use work::{BudgetKind, WorkBudget, WorkError};

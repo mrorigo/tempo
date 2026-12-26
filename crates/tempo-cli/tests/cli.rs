@@ -521,6 +521,10 @@ fn cli_parameterize_verify_and_sample_explicit_rotation() {
         "progress_controls": ["0/1", "0/1", "0/1", "1/1", "1/1", "1/1"],
         "duration_ticks": "4/1"
     }]);
+    request["knot_constraints"] = serde_json::json!([{
+        "stop_policy": "required",
+        "turn_allowed": true
+    }]);
     fs::write(
         &request_path,
         serde_json::to_vec(&request).expect("serialize rotation request"),
@@ -580,6 +584,36 @@ fn cli_parameterize_verify_and_sample_explicit_rotation() {
     let _ = fs::remove_file(request_path);
     let _ = fs::remove_file(candidate_path);
     let _ = fs::remove_file(times_path);
+}
+
+#[test]
+fn cli_no_stop_constraint_rejects_stop_at_the_annotated_knot() {
+    let request_path = fixture_path("no-stop-request");
+    let mut request: serde_json::Value =
+        serde_json::from_str(request_json()).expect("parse request fixture");
+    request["path"] = serde_json::json!([
+        {"line": [["0/1", "0/1"], ["10/1", "0/1"]]},
+        {"line": [["10/1", "0/1"], ["20/1", "0/1"]]}
+    ]);
+    request["timing"] = serde_json::json!({"mode": "any_within", "max_ticks": "20"});
+    request["knot_constraints"] = serde_json::json!([{
+        "after_segment": "0",
+        "stop_policy": "forbidden",
+        "turn_allowed": false
+    }]);
+    fs::write(
+        &request_path,
+        serde_json::to_vec(&request).expect("serialize no-stop request"),
+    )
+    .expect("write no-stop request");
+    let rejected = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("parameterize")
+        .arg(&request_path)
+        .output()
+        .expect("parameterize no-stop request");
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("InvalidKnotConstraint"));
+    let _ = fs::remove_file(request_path);
 }
 
 #[test]

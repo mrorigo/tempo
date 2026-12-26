@@ -3,11 +3,12 @@ use tempo::{
     BernsteinPolynomial, BoundarySide, DifferentialDrive, DifferentialDriveVerifyFailure,
     DifferentialDriveVerifyOutcome, Direction2, DriveDirection, DurationRequest, ExportConfig,
     ExportFailure, ExportOutcome, GenerateRequest, GenerationOutcome, HeadingLaw, HoldPhase,
-    MotionLimits, NumericLimits, Path, PathLocation, Point2, Rational, RotatePhase, Segment,
-    StopOutcome, StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig,
-    VerifyOutcome, WheelLimits, WorkBudget, dilate_rest_phase_block, export_trajectory,
-    flythrough_candidate, flythrough_line_candidate, parameterize, plan_stop,
-    uniformly_dilate_candidate, verify_differential_drive_trajectory, verify_trajectory,
+    KnotConstraint, KnotStopPolicy, MotionLimits, NumericLimits, Path, PathLocation, Point2,
+    Rational, RotatePhase, Segment, StopOutcome, StopRequest, TickScale, Trajectory,
+    TranslationPhase, VerificationConfig, VerifyOutcome, WheelLimits, WorkBudget,
+    dilate_rest_phase_block, export_trajectory, flythrough_candidate, flythrough_line_candidate,
+    parameterize, plan_stop, uniformly_dilate_candidate, verify_differential_drive_trajectory,
+    verify_trajectory,
 };
 
 fn limits() -> NumericLimits {
@@ -182,7 +183,7 @@ fn differential_drive_verifier_proves_explicit_spins_with_opposite_wheel_rates()
     .expect("valid line path");
     let east = Direction2::new(q(1, 1), q(0, 1)).expect("east heading");
     let north = Direction2::new(q(0, 1), q(1, 1)).expect("north heading");
-    let candidate = Trajectory::new_with_stationary_phases(
+    let candidate = Trajectory::new_with_knot_constraints(
         path,
         east.clone(),
         vec![HeadingLaw::constant(east.clone())],
@@ -195,6 +196,11 @@ fn differential_drive_verifier_proves_explicit_spins_with_opposite_wheel_rates()
             },
             progress: rest_progress(),
             duration_ticks: q(4, 1),
+        }],
+        vec![KnotConstraint {
+            after_segment: Some(0),
+            stop_policy: KnotStopPolicy::Required,
+            turn_allowed: true,
         }],
         TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
         vec![TranslationPhase {
@@ -252,7 +258,7 @@ fn rest_block_dilation_scales_an_internal_rotation_with_its_translations() {
     .expect("connected right angle path");
     let east = Direction2::new(q(1, 1), q(0, 1)).expect("east heading");
     let north = Direction2::new(q(0, 1), q(1, 1)).expect("north heading");
-    let candidate = Trajectory::new_with_stationary_phases(
+    let candidate = Trajectory::new_with_knot_constraints(
         path,
         east.clone(),
         vec![
@@ -268,6 +274,11 @@ fn rest_block_dilation_scales_an_internal_rotation_with_its_translations() {
             },
             progress: rest_progress(),
             duration_ticks: q(4, 1),
+        }],
+        vec![KnotConstraint {
+            after_segment: Some(0),
+            stop_policy: KnotStopPolicy::Required,
+            turn_allowed: true,
         }],
         TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
         vec![
@@ -429,7 +440,7 @@ fn explicit_in_place_rotation_is_sampled_and_continuously_verified() {
     .expect("valid line path");
     let east = Direction2::new(q(1, 1), q(0, 1)).expect("east heading");
     let north = Direction2::new(q(0, 1), q(1, 1)).expect("north heading");
-    let candidate = Trajectory::new_with_stationary_phases(
+    let candidate = Trajectory::new_with_knot_constraints(
         path,
         east.clone(),
         vec![HeadingLaw {
@@ -445,6 +456,11 @@ fn explicit_in_place_rotation_is_sampled_and_continuously_verified() {
             },
             progress: rest_progress(),
             duration_ticks: q(4, 1),
+        }],
+        vec![KnotConstraint {
+            after_segment: None,
+            stop_policy: KnotStopPolicy::Required,
+            turn_allowed: true,
         }],
         TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
         vec![TranslationPhase {
@@ -513,12 +529,13 @@ fn explicit_in_place_rotation_is_sampled_and_continuously_verified() {
 
     let mut invalid_rotations = candidate.rotations().to_vec();
     invalid_rotations[0].heading_law.end = invalid_rotations[0].heading_law.start.clone();
-    let stationary_rotation = Trajectory::new_with_stationary_phases(
+    let stationary_rotation = Trajectory::new_with_knot_constraints(
         candidate.path().clone(),
         candidate.heading().clone(),
         candidate.heading_laws().to_vec(),
         candidate.holds().to_vec(),
         invalid_rotations,
+        candidate.knot_constraints().to_vec(),
         candidate.tick_scale().clone(),
         candidate.phases().to_vec(),
     );
@@ -533,6 +550,92 @@ fn explicit_in_place_rotation_is_sampled_and_continuously_verified() {
         rejected,
         VerifyOutcome::Rejected {
             reason: tempo::VerifyFailure::Structural(tempo::TrajectoryError::InvalidRotation)
+        }
+    ));
+    let denied_turn = Trajectory::new_with_knot_constraints(
+        candidate.path().clone(),
+        candidate.heading().clone(),
+        candidate.heading_laws().to_vec(),
+        candidate.holds().to_vec(),
+        candidate.rotations().to_vec(),
+        vec![KnotConstraint {
+            after_segment: None,
+            stop_policy: KnotStopPolicy::Required,
+            turn_allowed: false,
+        }],
+        candidate.tick_scale().clone(),
+        candidate.phases().to_vec(),
+    );
+    assert!(matches!(
+        verify_trajectory(
+            &denied_turn,
+            &motion,
+            VerificationConfig { max_depth: 24 },
+            limits(),
+            &mut WorkBudget::new(0, 200_000, 0, 0),
+        ),
+        VerifyOutcome::Rejected {
+            reason: tempo::VerifyFailure::Structural(tempo::TrajectoryError::InvalidKnotConstraint)
+        }
+    ));
+}
+
+#[test]
+fn mandatory_no_stop_rejects_a_profile_that_stops_at_the_knot() {
+    let path = Path::new(
+        vec![
+            Segment::Line([
+                Point2::new(q(0, 1), q(0, 1)),
+                Point2::new(q(10, 1), q(0, 1)),
+            ]),
+            Segment::Line([
+                Point2::new(q(10, 1), q(0, 1)),
+                Point2::new(q(20, 1), q(0, 1)),
+            ]),
+        ],
+        limits(),
+    )
+    .expect("connected route");
+    let heading = Direction2::new(q(1, 1), q(0, 1)).expect("heading");
+    let candidate = Trajectory::new_with_knot_constraints(
+        path,
+        heading.clone(),
+        vec![HeadingLaw::constant(heading.clone()); 2],
+        Vec::new(),
+        Vec::new(),
+        vec![KnotConstraint {
+            after_segment: Some(0),
+            stop_policy: KnotStopPolicy::Forbidden,
+            turn_allowed: false,
+        }],
+        TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
+        vec![
+            TranslationPhase {
+                segment: 0,
+                progress: rest_progress(),
+                duration_ticks: q(10, 1),
+            },
+            TranslationPhase {
+                segment: 1,
+                progress: rest_progress(),
+                duration_ticks: q(10, 1),
+            },
+        ],
+    );
+    let mut motion = request(DurationRequest::ExactTicks { ticks: 10 }).limits;
+    motion.linear_speed = q(2, 1);
+    motion.linear_acceleration = q(1, 1);
+    motion.linear_jerk = q(1, 1);
+    assert!(matches!(
+        verify_trajectory(
+            &candidate,
+            &motion,
+            VerificationConfig { max_depth: 24 },
+            limits(),
+            &mut WorkBudget::new(0, 200_000, 0, 0),
+        ),
+        VerifyOutcome::Rejected {
+            reason: tempo::VerifyFailure::Structural(tempo::TrajectoryError::InvalidKnotConstraint)
         }
     ));
 }

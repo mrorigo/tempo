@@ -36,6 +36,8 @@ struct RequestDto {
     holds: Option<Vec<HoldDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rotations: Option<Vec<RotateDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    knot_constraints: Option<Vec<KnotConstraintDto>>,
     path: Vec<SegmentDto>,
     limits: LimitsDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,6 +201,26 @@ struct RotateDto {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+struct KnotConstraintDto {
+    /// Omitted for the route start; otherwise a canonical segment index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_segment: Option<String>,
+    stop_policy: KnotStopPolicyDto,
+    turn_allowed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+enum KnotStopPolicyDto {
+    #[serde(rename = "allowed")]
+    Allowed,
+    #[serde(rename = "required")]
+    Required,
+    #[serde(rename = "forbidden")]
+    Forbidden,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct CandidateDto {
     schema_version: u32,
     frame: String,
@@ -212,6 +234,8 @@ struct CandidateDto {
     holds: Option<Vec<HoldDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rotations: Option<Vec<RotateDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    knot_constraints: Option<Vec<KnotConstraintDto>>,
     path: Vec<SegmentDto>,
     phases: Vec<PhaseDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -450,6 +474,7 @@ fn run() -> Result<(), (u8, String)> {
                         heading_laws: request_dto.heading_laws.clone(),
                         holds: request_dto.holds.clone(),
                         rotations: request_dto.rotations.clone(),
+                        knot_constraints: request_dto.knot_constraints.clone(),
                         path: request_dto.path.clone(),
                         phases: trajectory
                             .phases()
@@ -478,6 +503,7 @@ fn run() -> Result<(), (u8, String)> {
                         || request_dto.heading_laws.is_some()
                         || request_dto.holds.is_some()
                         || request_dto.rotations.is_some()
+                        || request_dto.knot_constraints.is_some()
                         || matches!(request_dto.vehicle, VehicleDto::DifferentialDrive { .. })
                     {
                         let candidate_trajectory =
@@ -756,6 +782,7 @@ fn run() -> Result<(), (u8, String)> {
             if stop_dto.request.heading_laws.is_some()
                 || stop_dto.request.holds.is_some()
                 || stop_dto.request.rotations.is_some()
+                || stop_dto.request.knot_constraints.is_some()
                 || matches!(
                     stop_dto.request.vehicle,
                     VehicleDto::DifferentialDrive { .. }
@@ -815,6 +842,7 @@ fn run() -> Result<(), (u8, String)> {
                 heading_laws: None,
                 holds: None,
                 rotations: None,
+                knot_constraints: None,
                 path: stop_dto.request.path.clone(),
                 phases: motion
                     .phases()
@@ -891,6 +919,7 @@ fn build_request(dto: &RequestDto) -> Result<GenerateRequest, (u8, String)> {
     let heading_laws = build_heading_laws(dto, limits)?;
     let holds = build_holds(dto, limits)?;
     let rotations = build_rotations(dto, limits)?;
+    let _ = build_knot_constraints(dto, limits)?;
     if holds.iter().any(|hold| {
         rotations
             .iter()
@@ -1145,8 +1174,13 @@ fn build_heading_laws(
             ));
         }
     }
-    for pair in laws.windows(2) {
-        if !directions_match(&pair[0].end, &pair[1].start, limits)? {
+    for (index, pair) in laws.windows(2).enumerate() {
+        let rotation_at_knot = dto.rotations.as_ref().is_some_and(|rotations| {
+            rotations
+                .iter()
+                .any(|rotate| rotate.after_segment.as_deref() == Some(index.to_string().as_str()))
+        });
+        if !rotation_at_knot && !directions_match(&pair[0].end, &pair[1].start, limits)? {
             return Err(model_error(
                 "adjacent heading laws must agree at the path knot",
             ));
@@ -1290,6 +1324,51 @@ fn build_rotations(
         previous_slot = Some(slot);
     }
     Ok(rotations)
+}
+
+fn build_knot_constraints(
+    dto: &RequestDto,
+    _limits: NumericLimits,
+) -> Result<Vec<tempo::KnotConstraint>, (u8, String)> {
+    let Some(configured) = &dto.knot_constraints else {
+        return Ok(Vec::new());
+    };
+    if configured.len() > dto.path.len() + 1 {
+        return Err(model_error(
+            "knot_constraints exceed the number of path knots",
+        ));
+    }
+    let constraints = configured
+        .iter()
+        .map(|constraint| {
+            let after_segment = constraint
+                .after_segment
+                .as_deref()
+                .map(|value| parse_knot_index(value, dto.path.len(), "constraint"))
+                .transpose()?;
+            let stop_policy = match constraint.stop_policy {
+                KnotStopPolicyDto::Allowed => tempo::KnotStopPolicy::Allowed,
+                KnotStopPolicyDto::Required => tempo::KnotStopPolicy::Required,
+                KnotStopPolicyDto::Forbidden => tempo::KnotStopPolicy::Forbidden,
+            };
+            Ok(tempo::KnotConstraint {
+                after_segment,
+                stop_policy,
+                turn_allowed: constraint.turn_allowed,
+            })
+        })
+        .collect::<Result<Vec<_>, (u8, String)>>()?;
+    let mut previous_slot = None;
+    for constraint in &constraints {
+        let slot = constraint.after_segment.map_or(0, |index| index + 1);
+        if previous_slot.is_some_and(|previous| previous >= slot) {
+            return Err(model_error(
+                "knot_constraints must use unique increasing path knots",
+            ));
+        }
+        previous_slot = Some(slot);
+    }
+    Ok(constraints)
 }
 
 fn parse_knot_index(value: &str, segment_count: usize, label: &str) -> Result<usize, (u8, String)> {
@@ -1443,6 +1522,7 @@ fn build_candidate(
         || candidate.heading_laws != request.heading_laws
         || candidate.holds != request.holds
         || candidate.rotations != request.rotations
+        || candidate.knot_constraints != request.knot_constraints
         || candidate.path != request.path
     {
         return Err((5, "candidate identity does not match request".to_owned()));
@@ -1469,12 +1549,14 @@ fn build_candidate(
     let heading_laws = build_heading_laws(request, limits)?;
     let holds = build_holds(request, limits)?;
     let rotations = build_rotations(request, limits)?;
-    Ok(Trajectory::new_with_stationary_phases(
+    let knot_constraints = build_knot_constraints(request, limits)?;
+    Ok(Trajectory::new_with_knot_constraints(
         path,
         heading,
         heading_laws,
         holds,
         rotations,
+        knot_constraints,
         tick_scale,
         phases,
     ))

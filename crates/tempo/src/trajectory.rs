@@ -196,6 +196,28 @@ pub struct RotatePhase {
     pub duration_ticks: Rational,
 }
 
+/// Stop requirement at an annotated path knot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KnotStopPolicy {
+    /// A stop is permitted but not required.
+    Allowed,
+    /// Translation must be at rest at this knot.
+    Required,
+    /// Translation must pass through this knot with nonzero velocity.
+    Forbidden,
+}
+
+/// Caller-supplied stop and turn policy for one path knot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KnotConstraint {
+    /// Path knot; `None` is the route start, `Some(i)` follows segment `i`.
+    pub after_segment: Option<usize>,
+    /// Whether a stop is allowed, required, or forbidden at the knot.
+    pub stop_policy: KnotStopPolicy,
+    /// Whether an explicit in-place turn is authorized at the knot.
+    pub turn_allowed: bool,
+}
+
 impl HeadingLaw {
     /// Creates a constant direction law.
     #[must_use]
@@ -244,6 +266,7 @@ pub struct Trajectory {
     heading_laws: Vec<HeadingLaw>,
     holds: Vec<HoldPhase>,
     rotations: Vec<RotatePhase>,
+    knot_constraints: Vec<KnotConstraint>,
 }
 
 impl Trajectory {
@@ -356,7 +379,50 @@ impl Trajectory {
             heading_laws,
             holds,
             rotations,
+            knot_constraints: Vec::new(),
         }
+    }
+
+    /// Creates a candidate with explicit knot stop and turn policies.
+    ///
+    /// When annotations are present, every rotation must have a matching knot
+    /// annotation with `turn_allowed: true`. Unannotated knots retain their
+    /// prior behavior for stopping; no-stop and mandatory-stop constraints are
+    /// applied only at listed knots.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Original ordered path geometry.
+    /// * `heading` - Initial reference direction.
+    /// * `heading_laws` - One affine direction law per translation phase.
+    /// * `holds` - Explicit stationary intervals at path knots.
+    /// * `rotations` - Explicit in-place turns at path knots.
+    /// * `knot_constraints` - Ordered stop and turn policies.
+    /// * `tick_scale` - Exact physical seconds represented by one tick.
+    /// * `phases` - Ordered translation progress laws and durations.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_knot_constraints(
+        path: Path,
+        heading: Direction2,
+        heading_laws: Vec<HeadingLaw>,
+        holds: Vec<HoldPhase>,
+        rotations: Vec<RotatePhase>,
+        knot_constraints: Vec<KnotConstraint>,
+        tick_scale: TickScale,
+        phases: Vec<TranslationPhase>,
+    ) -> Self {
+        let mut candidate = Self::new_with_stationary_phases(
+            path,
+            heading,
+            heading_laws,
+            holds,
+            rotations,
+            tick_scale,
+            phases,
+        );
+        candidate.knot_constraints = knot_constraints;
+        candidate
     }
 
     /// Returns the original ordered spatial path.
@@ -402,6 +468,12 @@ impl Trajectory {
     #[must_use]
     pub fn rotations(&self) -> &[RotatePhase] {
         &self.rotations
+    }
+
+    /// Returns explicit stop and turn policies in knot order.
+    #[must_use]
+    pub fn knot_constraints(&self) -> &[KnotConstraint] {
+        &self.knot_constraints
     }
 
     /// Returns whether every phase uses the stored constant reference heading.
@@ -1071,6 +1143,8 @@ pub enum TrajectoryError {
     InvalidHold,
     /// Rotation location, duration, or endpoint authorization is invalid.
     InvalidRotation,
+    /// Knot annotations are duplicated, out of range, or conflict with phases.
+    InvalidKnotConstraint,
     /// A mandatory positive magnitude limit is zero or negative.
     NonPositiveLimit,
     /// Differential-drive track width or wheel radius is zero or negative.
@@ -2335,6 +2409,7 @@ fn verify_inner(
         verified_phases.push(polynomials);
     }
     validate_holds(candidate, &verified_phases, limits)?;
+    validate_knot_constraints(candidate, &verified_phases, limits)?;
     let first = verified_phases
         .first()
         .ok_or(VerifyError::Rejected(VerifyFailure::PathCoverage))?;
@@ -2590,6 +2665,103 @@ fn angular_boundary_is_rest_polys(
         angular.velocity_at(at, limits)?.is_zero()
             && angular.acceleration_at(at, limits)?.is_zero(),
     )
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_knot_constraints(
+    candidate: &Trajectory,
+    phases: &[PhasePolynomials],
+    limits: NumericLimits,
+) -> Result<(), VerifyError> {
+    let zero =
+        Rational::zero(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let one =
+        Rational::one(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let invalid = || {
+        VerifyError::Rejected(VerifyFailure::Structural(
+            TrajectoryError::InvalidKnotConstraint,
+        ))
+    };
+    let mut previous_slot = None;
+    for constraint in &candidate.knot_constraints {
+        let slot = match constraint.after_segment {
+            None => 0,
+            Some(index) if index < phases.len() => index + 1,
+            Some(_) => return Err(invalid()),
+        };
+        if previous_slot.is_some_and(|previous| previous >= slot) {
+            return Err(invalid());
+        }
+        previous_slot = Some(slot);
+        let hold_here = candidate
+            .holds
+            .iter()
+            .any(|hold| hold.after_segment == constraint.after_segment);
+        let rotation_here = candidate
+            .rotations
+            .iter()
+            .any(|rotate| rotate.after_segment == constraint.after_segment);
+        let mut endpoints = Vec::with_capacity(2);
+        match constraint.after_segment {
+            Some(index) => {
+                endpoints.push((phases.get(index).ok_or_else(invalid)?, &one));
+                if let Some(next) = phases.get(index + 1) {
+                    endpoints.push((next, &zero));
+                }
+            }
+            None => {
+                if let Some(first) = phases.first() {
+                    endpoints.push((first, &zero));
+                }
+            }
+        }
+        match constraint.stop_policy {
+            KnotStopPolicy::Allowed => {}
+            KnotStopPolicy::Required => {
+                if endpoints.is_empty() {
+                    return Err(invalid());
+                }
+                for (phase, at) in &endpoints {
+                    if !phase_is_rest_at(phase, at, limits)
+                        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
+            KnotStopPolicy::Forbidden => {
+                if hold_here || rotation_here || endpoints.len() != 2 {
+                    return Err(invalid());
+                }
+                for (phase, at) in &endpoints {
+                    let vx = phase
+                        .velocity_x
+                        .evaluate(at, limits)
+                        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+                    let vy = phase
+                        .velocity_y
+                        .evaluate(at, limits)
+                        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+                    if vx.is_zero() && vy.is_zero() {
+                        return Err(invalid());
+                    }
+                }
+            }
+        }
+        if rotation_here && !constraint.turn_allowed {
+            return Err(invalid());
+        }
+    }
+    if !candidate.knot_constraints.is_empty() {
+        for rotate in &candidate.rotations {
+            if !candidate.knot_constraints.iter().any(|constraint| {
+                constraint.after_segment == rotate.after_segment && constraint.turn_allowed
+            }) {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::result_large_err)]

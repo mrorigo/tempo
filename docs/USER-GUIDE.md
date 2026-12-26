@@ -64,6 +64,11 @@ rational direction vectors, Bernstein `progress_controls`, and positive
 `duration_ticks`. Turns must be monotone, rest-to-rest, and heading-compatible
 with adjacent translations; fixed turn durations count toward requested total
 timing. Samples identify turn intervals with `is_rotate`. Optional
+`knot_constraints` gives explicit `after_segment`, `stop_policy` (`allowed`,
+`required`, or `forbidden`), and `turn_allowed` values. Required stops must be
+at rest; forbidden stops require nonzero velocity through the knot; a listed
+rotation requires `turn_allowed: true`. Constraints are carried into the
+candidate and rechecked during verification. Optional
 `numeric_limits` sets the input,
 intermediate, and raw rational component bit caps as unsigned integer strings;
 when omitted, the specification defaults apply. Optional `axis_limits` gives

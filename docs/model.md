@@ -46,4 +46,7 @@ continuous wheel limits. One forward or reverse direction applies to all
 translation phases in a request. Curved tangent-following differential-drive
 phases remain unsupported. Planned-stop requests support constant heading and
 no holds.
+Knot annotations can require or forbid translation stops and authorize turns;
+annotated candidates are rejected when their stationary phases violate those
+policies.
 Export rejects holds, rotations, and variable heading explicitly.
