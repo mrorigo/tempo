@@ -18,8 +18,8 @@ mod units;
 mod work;
 
 pub use drive::{
-    DerivativeTriplet, DifferentialDrive, DriveDirection, WheelKinematics, WheelLimits,
-    WheelPhaseBounds, WheelQuantity, WheelSide,
+    DerivativeTriplet, DifferentialDrive, DriveDirection, LongitudinalLimits, WheelKinematics,
+    WheelLimits, WheelPhaseBounds, WheelQuantity, WheelSide,
 };
 pub use export::{
     ExportCheckFailure, ExportCheckOutcome, ExportConfig, ExportFailure, ExportIdentity,
@@ -48,8 +48,9 @@ pub use trajectory::{
     MotionLimits, PhaseBounds, RotatePhase, SignedLimit, StateAt, Trajectory, TrajectoryError,
     TranslationPhase, UnknownReason, VerificationConfig, VerifyFailure, VerifyOutcome,
     verify_differential_drive_trajectory,
-    verify_differential_drive_trajectory_with_phase_directions, verify_trajectory,
-    verify_trajectory_with_axis_limits, verify_trajectory_with_boundaries,
+    verify_differential_drive_trajectory_with_phase_directions,
+    verify_differential_drive_trajectory_with_phase_directions_and_longitudinal_limits,
+    verify_trajectory, verify_trajectory_with_axis_limits, verify_trajectory_with_boundaries,
 };
 pub use units::{FrameId, LengthUnit, TickScale, UnitError};
 pub use work::{BudgetKind, WorkBudget, WorkError};

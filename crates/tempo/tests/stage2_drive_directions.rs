@@ -2,8 +2,10 @@ use num_bigint::BigInt;
 use tempo::{
     BernsteinPolynomial, DifferentialDrive, DifferentialDriveVerifyFailure,
     DifferentialDriveVerifyOutcome, Direction2, DriveDirection, MotionLimits, NumericLimits, Path,
-    Point2, Rational, Segment, TickScale, Trajectory, TranslationPhase, VerificationConfig,
-    WheelLimits, WorkBudget, verify_differential_drive_trajectory_with_phase_directions,
+    Point2, Rational, Segment, SignedLimit, TickScale, Trajectory, TranslationPhase,
+    VerificationConfig, WheelLimits, WorkBudget,
+    verify_differential_drive_trajectory_with_phase_directions,
+    verify_differential_drive_trajectory_with_phase_directions_and_longitudinal_limits,
 };
 
 fn limits() -> NumericLimits {
@@ -102,6 +104,53 @@ fn differential_drive_rejects_a_direction_count_mismatch() {
             reason: DifferentialDriveVerifyFailure::DirectionCount {
                 expected: 2,
                 actual: 1,
+            }
+        }
+    ));
+}
+
+#[test]
+fn differential_drive_proves_signed_longitudinal_intervals() {
+    let motion_limits = MotionLimits {
+        linear_speed: q(10, 1),
+        linear_acceleration: q(10, 1),
+        linear_jerk: q(10, 1),
+        angular_speed: q(10, 1),
+        angular_acceleration: q(10, 1),
+        angular_jerk: q(10, 1),
+    };
+    let drive = DifferentialDrive::new(q(1, 1), q(1, 1)).expect("drive geometry");
+    let wheel_limits = WheelLimits {
+        left_speed: q(100, 1),
+        right_speed: q(100, 1),
+        left_acceleration: q(100, 1),
+        right_acceleration: q(100, 1),
+        left_jerk: q(100, 1),
+        right_jerk: q(100, 1),
+    };
+    let axle_limits = tempo::LongitudinalLimits {
+        velocity: SignedLimit::new(q(0, 1), q(1, 1), limits()).expect("velocity interval"),
+        acceleration: SignedLimit::new(q(-10, 1), q(10, 1), limits())
+            .expect("acceleration interval"),
+        jerk: SignedLimit::new(q(-10, 1), q(10, 1), limits()).expect("jerk interval"),
+    };
+    let mut budget = WorkBudget::new(0, 100_000, 0, 0);
+    assert!(matches!(
+        verify_differential_drive_trajectory_with_phase_directions_and_longitudinal_limits(
+            &candidate(),
+            &motion_limits,
+            &drive,
+            &[DriveDirection::Forward, DriveDirection::Reverse],
+            &wheel_limits,
+            Some(&axle_limits),
+            VerificationConfig { max_depth: 20 },
+            limits(),
+            &mut budget,
+        ),
+        DifferentialDriveVerifyOutcome::Rejected {
+            reason: DifferentialDriveVerifyFailure::LongitudinalLimitExceeded {
+                quantity: tempo::AxisQuantity::Velocity,
+                ..
             }
         }
     ));

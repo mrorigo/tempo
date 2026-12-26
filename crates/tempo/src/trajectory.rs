@@ -942,6 +942,8 @@ pub struct DifferentialDriveCertification {
     pub direction: crate::DriveDirection,
     /// Longitudinal direction proved for each translation phase, in phase order.
     pub phase_directions: Vec<crate::DriveDirection>,
+    /// Optional signed axle limits proved for every translation phase.
+    pub longitudinal_limits: Option<crate::LongitudinalLimits>,
     /// Per-wheel continuous limits used for the proof.
     pub wheel_limits: crate::WheelLimits,
 }
@@ -1041,6 +1043,21 @@ pub enum DifferentialDriveVerifyFailure {
         /// Supplied number of phase directions.
         actual: usize,
     },
+    /// A signed longitudinal interval was exceeded at a rational witness.
+    LongitudinalLimitExceeded {
+        /// Scheduled phase containing the exact witness.
+        phase: usize,
+        /// Longitudinal derivative order that exceeded its interval.
+        quantity: AxisQuantity,
+        /// Rational normalized phase time.
+        at: Rational,
+        /// Exact signed longitudinal value at the witness.
+        value: Rational,
+        /// Inclusive lower interval limit.
+        lower: Rational,
+        /// Inclusive upper interval limit.
+        upper: Rational,
+    },
     /// A continuous wheel magnitude exceeded its configured limit.
     WheelLimitExceeded {
         /// Scheduled phase containing the exact witness.
@@ -1118,6 +1135,21 @@ pub enum VerifyFailure {
         /// Inclusive lower limit.
         lower: Rational,
         /// Inclusive upper limit.
+        upper: Rational,
+    },
+    /// A signed axle velocity, acceleration, or jerk interval was exceeded.
+    LongitudinalLimitViolation {
+        /// Scheduled phase containing the exact witness.
+        phase: usize,
+        /// Longitudinal derivative order that exceeded its interval.
+        quantity: AxisQuantity,
+        /// Rational normalized phase time.
+        at: Rational,
+        /// Exact signed longitudinal value at the witness.
+        value: Rational,
+        /// Inclusive lower interval limit.
+        lower: Rational,
+        /// Inclusive upper interval limit.
         upper: Rational,
     },
     /// Path geometry contains an unsupported interior cusp.
@@ -1348,6 +1380,35 @@ pub fn verify_differential_drive_trajectory_with_phase_directions(
     limits: NumericLimits,
     budget: &mut WorkBudget,
 ) -> DifferentialDriveVerifyOutcome {
+    verify_differential_drive_trajectory_with_phase_directions_and_longitudinal_limits(
+        candidate,
+        motion_limits,
+        drive,
+        directions,
+        wheel_limits,
+        None,
+        config,
+        limits,
+        budget,
+    )
+}
+
+/// Verifies phase directions, wheel magnitudes, and optional signed axle limits.
+///
+/// Signed longitudinal intervals are proven continuously for translation
+/// velocity, acceleration, and jerk. Holds and spins have zero axle motion.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_differential_drive_trajectory_with_phase_directions_and_longitudinal_limits(
+    candidate: &Trajectory,
+    motion_limits: &MotionLimits,
+    drive: &crate::DifferentialDrive,
+    directions: &[crate::DriveDirection],
+    wheel_limits: &crate::WheelLimits,
+    longitudinal_limits: Option<&crate::LongitudinalLimits>,
+    config: VerificationConfig,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> DifferentialDriveVerifyOutcome {
     if directions.len() != candidate.phases.len() {
         return drive_rejected(DifferentialDriveVerifyFailure::DirectionCount {
             expected: candidate.phases.len(),
@@ -1478,6 +1539,63 @@ pub fn verify_differential_drive_trajectory_with_phase_directions(
                         Ok(value) => value,
                         Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
                     };
+                if let Some(longitudinal_limits) = longitudinal_limits {
+                    let acceleration = match longitudinal_projection(
+                        &polynomials.acceleration_x,
+                        &polynomials.acceleration_y,
+                        &law.start,
+                        limits,
+                    )
+                    .and_then(|value| {
+                        value
+                            .to_bernstein(value.degree().unwrap_or(0), limits)
+                            .map_err(TrajectoryError::Polynomial)
+                    }) {
+                        Ok(value) => value,
+                        Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                    };
+                    let jerk = match longitudinal_projection(
+                        &polynomials.jerk_x,
+                        &polynomials.jerk_y,
+                        &law.start,
+                        limits,
+                    )
+                    .and_then(|value| {
+                        value
+                            .to_bernstein(value.degree().unwrap_or(0), limits)
+                            .map_err(TrajectoryError::Polynomial)
+                    }) {
+                        Ok(value) => value,
+                        Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                    };
+                    for (polynomial, interval, quantity) in [
+                        (
+                            &longitudinal_bernstein,
+                            &longitudinal_limits.velocity,
+                            AxisQuantity::Velocity,
+                        ),
+                        (
+                            &acceleration,
+                            &longitudinal_limits.acceleration,
+                            AxisQuantity::Acceleration,
+                        ),
+                        (&jerk, &longitudinal_limits.jerk, AxisQuantity::Jerk),
+                    ] {
+                        match prove_signed_drive_cell(
+                            polynomial,
+                            interval,
+                            scheduled_index,
+                            quantity,
+                            0,
+                            config.max_depth,
+                            limits,
+                            budget,
+                        ) {
+                            Ok(()) => {}
+                            Err(error) => return drive_error(error, budget),
+                        }
+                    }
+                }
                 let Some(direction) = directions.get(*translation_index) else {
                     return drive_rejected(DifferentialDriveVerifyFailure::DirectionCount {
                         expected: candidate.phases.len(),
@@ -1749,6 +1867,7 @@ pub fn verify_differential_drive_trajectory_with_phase_directions(
                 .copied()
                 .unwrap_or(crate::DriveDirection::Forward),
             phase_directions: directions.to_vec(),
+            longitudinal_limits: longitudinal_limits.cloned(),
             wheel_limits: wheel_limits.clone(),
         }));
     DifferentialDriveVerifyOutcome::Certified {
@@ -1878,6 +1997,94 @@ fn drive_error(error: DriveProofError, budget: &WorkBudget) -> DifferentialDrive
         },
         DriveProofError::Rejected(reason) => DifferentialDriveVerifyOutcome::Rejected { reason },
     }
+}
+
+#[allow(clippy::result_large_err)]
+#[allow(clippy::too_many_arguments)]
+fn prove_signed_drive_cell(
+    polynomial: &BernsteinPolynomial,
+    limit: &SignedLimit,
+    phase: usize,
+    quantity: AxisQuantity,
+    depth: u32,
+    max_depth: u32,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> Result<(), DriveProofError> {
+    budget
+        .charge(BudgetKind::Subdivision)
+        .map_err(|_| DriveProofError::Unknown(UnknownReason::BudgetExhausted))?;
+    let lower = polynomial
+        .controls()
+        .iter()
+        .min()
+        .ok_or(DriveProofError::Unknown(UnknownReason::NumericLimit))?;
+    let upper = polynomial
+        .controls()
+        .iter()
+        .max()
+        .ok_or(DriveProofError::Unknown(UnknownReason::NumericLimit))?;
+    if lower >= limit.lower() && upper <= limit.upper() {
+        return Ok(());
+    }
+    let midpoint = Rational::new(BigInt::from(1), BigInt::from(2), limits)
+        .map_err(|_| DriveProofError::Unknown(UnknownReason::NumericLimit))?;
+    let value = polynomial
+        .evaluate(&midpoint, limits)
+        .map_err(|_| DriveProofError::Unknown(UnknownReason::NumericLimit))?;
+    if value < *limit.lower() || value > *limit.upper() {
+        return Err(DriveProofError::Rejected(
+            DifferentialDriveVerifyFailure::LongitudinalLimitExceeded {
+                phase,
+                quantity,
+                at: midpoint,
+                value,
+                lower: limit.lower().clone(),
+                upper: limit.upper().clone(),
+            },
+        ));
+    }
+    if depth >= max_depth {
+        return Err(DriveProofError::Unknown(UnknownReason::RefinementLimit));
+    }
+    let (left, right) = polynomial
+        .split(&midpoint, limits)
+        .map_err(|_| DriveProofError::Unknown(UnknownReason::NumericLimit))?;
+    prove_signed_drive_cell(
+        &left,
+        limit,
+        phase,
+        quantity,
+        depth + 1,
+        max_depth,
+        limits,
+        budget,
+    )?;
+    prove_signed_drive_cell(
+        &right,
+        limit,
+        phase,
+        quantity,
+        depth + 1,
+        max_depth,
+        limits,
+        budget,
+    )
+}
+
+fn longitudinal_projection(
+    x: &Polynomial,
+    y: &Polynomial,
+    heading: &Direction2,
+    limits: NumericLimits,
+) -> Result<Polynomial, TrajectoryError> {
+    Ok(
+        x.checked_mul(&Polynomial::new(alloc::vec![heading.x.clone()]), limits)?
+            .checked_add(
+                &y.checked_mul(&Polynomial::new(alloc::vec![heading.y.clone()]), limits)?,
+                limits,
+            )?,
+    )
 }
 
 /// Verifies a candidate against exact requested translational boundary states.

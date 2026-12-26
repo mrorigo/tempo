@@ -54,6 +54,17 @@ impl WheelLimits {
     }
 }
 
+/// Optional signed longitudinal velocity, acceleration, and jerk intervals.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LongitudinalLimits {
+    /// Signed axle velocity interval.
+    pub velocity: crate::SignedLimit,
+    /// Signed axle acceleration interval.
+    pub acceleration: crate::SignedLimit,
+    /// Signed axle jerk interval.
+    pub jerk: crate::SignedLimit,
+}
+
 /// Conservative squared wheel-rate bounds for one scheduled phase.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WheelPhaseBounds {

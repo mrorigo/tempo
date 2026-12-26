@@ -40,9 +40,11 @@ the supported holonomic heading laws. The Rust API also verifies explicit
 stationary holds at route endpoints or knots when adjacent translation is at
 rest, plus rest-to-rest in-place rotations with continuous angular limits.
 The Rust API also checks per-wheel speed, acceleration, and jerk continuously
-for straight fixed-heading translation and explicit spins. Curved differential
-drive profiles and CLI differential-drive verification are not implemented.
-Static curvature checks, collision
+for straight fixed-heading translation and explicit spins, and can prove
+optional signed longitudinal velocity, acceleration, and jerk intervals. The
+CLI supports straight/spin differential-drive verification with one shared
+direction. Curved differential-drive profiles, per-phase direction requests in
+the CLI, and signed longitudinal limits in the CLI remain unsupported. Static curvature checks, collision
 checking, actuator dynamics, or physical braking.
 The exact differential-drive wheel mapping is available as a standalone
 kinematics primitive. Arc-length bounds are diagnostics and are not used as the

@@ -30,7 +30,11 @@ spins; curved tangent-following profiles are reported unsupported. The Rust
 API accepts either one direction for all translation phases or an explicit
 direction per phase; direction changes require a stopped join. The CLI also
 supports this straight/spin subset with one request-wide forward/reverse
-direction. The `tempo` CLI provides version 1 JSON
+direction. The Rust API can additionally prove signed axle velocity,
+acceleration, and jerk intervals through
+`verify_differential_drive_trajectory_with_phase_directions_and_longitudinal_limits`.
+The CLI does not expose those optional signed axle intervals yet. The `tempo`
+CLI provides version 1 JSON
 commands for validation, length bounds, parameterization, planned stops,
 verification, sampling, and export. Its DTO is intentionally limited and does
 not represent the complete interchange schema in the specification. See the

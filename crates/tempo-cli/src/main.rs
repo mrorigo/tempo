@@ -1849,6 +1849,21 @@ fn map_differential_failure(reason: tempo::DifferentialDriveVerifyFailure) -> Ve
         tempo::DifferentialDriveVerifyFailure::DirectionCount { .. } => {
             VerifyFailure::Structural(tempo::TrajectoryError::InvalidDirectionCount)
         }
+        tempo::DifferentialDriveVerifyFailure::LongitudinalLimitExceeded {
+            phase,
+            quantity,
+            at,
+            value,
+            lower,
+            upper,
+        } => VerifyFailure::LongitudinalLimitViolation {
+            phase,
+            quantity,
+            at,
+            value,
+            lower,
+            upper,
+        },
     }
 }
 
