@@ -920,7 +920,44 @@ fn build_heading_laws(
             vec![HeadingLaw::constant(heading); dto.path.len()]
         }
     };
+    let reference = Direction2::new(
+        dto.heading[0].parse(limits).map_err(model_error)?,
+        dto.heading[1].parse(limits).map_err(model_error)?,
+    )
+    .map_err(|error| model_error(format!("invalid heading: {error:?}")))?;
+    if let Some(first) = laws.first() {
+        if !directions_match(&reference, &first.start, limits)? {
+            return Err(model_error(
+                "heading must match the first heading law direction",
+            ));
+        }
+    }
+    for pair in laws.windows(2) {
+        if !directions_match(&pair[0].end, &pair[1].start, limits)? {
+            return Err(model_error(
+                "adjacent heading laws must agree at the path knot",
+            ));
+        }
+    }
     Ok(laws)
+}
+
+fn directions_match(
+    left: &Direction2,
+    right: &Direction2,
+    limits: NumericLimits,
+) -> Result<bool, (u8, String)> {
+    let cross = left
+        .x
+        .checked_mul(&right.y, limits)
+        .and_then(|value| value.checked_sub(&left.y.checked_mul(&right.x, limits)?, limits))
+        .map_err(|error| model_error(format!("heading comparison failed: {error:?}")))?;
+    let dot = left
+        .x
+        .checked_mul(&right.x, limits)
+        .and_then(|value| value.checked_add(&left.y.checked_mul(&right.y, limits)?, limits))
+        .map_err(|error| model_error(format!("heading comparison failed: {error:?}")))?;
+    Ok(cross.is_zero() && dot.numerator().sign() == num_bigint::Sign::Plus)
 }
 
 fn validate_budget(budget: BudgetDto) -> Result<(), (u8, String)> {
