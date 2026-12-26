@@ -42,10 +42,12 @@ explicit spins. It rejects lateral motion and curved tangent-following phases
 as unsupported.
 The CLI request schema supports per-segment affine heading laws, fixed holds,
 explicit rotations, and straight/spin differential-drive verification with
-continuous wheel limits. One forward or reverse direction applies to all
-translation phases in a request. Curved tangent-following differential-drive
-phases remain unsupported. Planned-stop requests support constant heading and
-no holds.
+continuous wheel limits. The Rust API offers both a uniform direction and an
+explicit direction per translation phase; phase direction changes are supported
+when the phases stop at their shared knot. The CLI currently uses one direction
+for all translation phases. Curved tangent-following differential-drive phases
+remain unsupported. Planned-stop requests support constant heading and no
+holds.
 Knot annotations can require or forbid translation stops and authorize turns;
 annotated candidates are rejected when their stationary phases violate those
 policies.

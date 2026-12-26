@@ -47,8 +47,9 @@ pub use trajectory::{
     HoldPhase, HolonomicCertification, KinematicQuantity, KnotConstraint, KnotStopPolicy,
     MotionLimits, PhaseBounds, RotatePhase, SignedLimit, StateAt, Trajectory, TrajectoryError,
     TranslationPhase, UnknownReason, VerificationConfig, VerifyFailure, VerifyOutcome,
-    verify_differential_drive_trajectory, verify_trajectory, verify_trajectory_with_axis_limits,
-    verify_trajectory_with_boundaries,
+    verify_differential_drive_trajectory,
+    verify_differential_drive_trajectory_with_phase_directions, verify_trajectory,
+    verify_trajectory_with_axis_limits, verify_trajectory_with_boundaries,
 };
 pub use units::{FrameId, LengthUnit, TickScale, UnitError};
 pub use work::{BudgetKind, WorkBudget, WorkError};

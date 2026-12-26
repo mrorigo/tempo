@@ -937,8 +937,11 @@ pub struct DifferentialDriveCertification {
     pub motion_limits: MotionLimits,
     /// Track width and wheel radius used for the proof.
     pub drive: crate::DifferentialDrive,
-    /// Request-wide longitudinal direction used for the proof.
+    /// Direction used by the uniform-direction verification entry point, or
+    /// the first translation phase's direction for per-phase verification.
     pub direction: crate::DriveDirection,
+    /// Longitudinal direction proved for each translation phase, in phase order.
+    pub phase_directions: Vec<crate::DriveDirection>,
     /// Per-wheel continuous limits used for the proof.
     pub wheel_limits: crate::WheelLimits,
 }
@@ -1030,6 +1033,13 @@ pub enum DifferentialDriveVerifyFailure {
     UnsupportedPhase {
         /// Scheduled phase containing the unsupported motion.
         phase: usize,
+    },
+    /// The per-phase direction list does not match the translation phase count.
+    DirectionCount {
+        /// Required number of phase directions.
+        expected: usize,
+        /// Supplied number of phase directions.
+        actual: usize,
     },
     /// A continuous wheel magnitude exceeded its configured limit.
     WheelLimitExceeded {
@@ -1187,6 +1197,8 @@ pub enum TrajectoryError {
     NonPositiveLimit,
     /// Differential-drive track width or wheel radius is zero or negative.
     NonPositiveDriveGeometry,
+    /// Per-phase differential-drive direction count does not match translation phases.
+    InvalidDirectionCount,
     /// A signed interval is reversed or does not contain zero.
     InvalidSignedLimit,
     /// A requested sample lies outside `[0, duration]`.
@@ -1278,6 +1290,7 @@ pub fn verify_trajectory(
 /// * `candidate` - Exact path and phase candidate.
 /// * `motion_limits` - Translational and angular limits.
 /// * `drive` - Positive track width and wheel radius.
+/// * `direction` - Longitudinal direction applied to every translation phase.
 /// * `wheel_limits` - Positive per-wheel speed, acceleration, and jerk limits.
 /// * `config` - Continuous proof subdivision policy.
 /// * `limits` - Exact arithmetic resource policy.
@@ -1298,6 +1311,49 @@ pub fn verify_differential_drive_trajectory(
     limits: NumericLimits,
     budget: &mut WorkBudget,
 ) -> DifferentialDriveVerifyOutcome {
+    let directions = alloc::vec![direction; candidate.phases.len()];
+    verify_differential_drive_trajectory_with_phase_directions(
+        candidate,
+        motion_limits,
+        drive,
+        &directions,
+        wheel_limits,
+        config,
+        limits,
+        budget,
+    )
+}
+
+/// Verifies a differential-drive candidate with an explicit direction per translation phase.
+///
+/// Every moving phase must be straight and match its declared forward or reverse
+/// direction. Holds and explicit spins retain their existing semantics. The
+/// direction list must contain exactly one entry for each translation phase.
+/// This supports paths whose requested travel direction changes between
+/// separately stopped phases without allowing the verifier to choose a
+/// direction on the caller's behalf.
+///
+/// # Errors
+///
+/// This function returns outcomes rather than `Result`; malformed direction
+/// counts are represented by [`DifferentialDriveVerifyFailure::DirectionCount`].
+#[allow(clippy::too_many_arguments)]
+pub fn verify_differential_drive_trajectory_with_phase_directions(
+    candidate: &Trajectory,
+    motion_limits: &MotionLimits,
+    drive: &crate::DifferentialDrive,
+    directions: &[crate::DriveDirection],
+    wheel_limits: &crate::WheelLimits,
+    config: VerificationConfig,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> DifferentialDriveVerifyOutcome {
+    if directions.len() != candidate.phases.len() {
+        return drive_rejected(DifferentialDriveVerifyFailure::DirectionCount {
+            expected: candidate.phases.len(),
+            actual: directions.len(),
+        });
+    }
     if wheel_limits.validate().is_err() {
         return DifferentialDriveVerifyOutcome::Rejected {
             reason: DifferentialDriveVerifyFailure::InvalidWheelLimits,
@@ -1422,6 +1478,12 @@ pub fn verify_differential_drive_trajectory(
                         Ok(value) => value,
                         Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
                     };
+                let Some(direction) = directions.get(*translation_index) else {
+                    return drive_rejected(DifferentialDriveVerifyFailure::DirectionCount {
+                        expected: candidate.phases.len(),
+                        actual: directions.len(),
+                    });
+                };
                 let direction_matches = match direction {
                     crate::DriveDirection::Forward => longitudinal_bernstein
                         .controls()
@@ -1682,7 +1744,11 @@ pub fn verify_differential_drive_trajectory(
         CertificationModel::DifferentialDrive(Box::new(DifferentialDriveCertification {
             motion_limits: motion_limits.clone(),
             drive: drive.clone(),
-            direction,
+            direction: directions
+                .first()
+                .copied()
+                .unwrap_or(crate::DriveDirection::Forward),
+            phase_directions: directions.to_vec(),
             wheel_limits: wheel_limits.clone(),
         }));
     DifferentialDriveVerifyOutcome::Certified {

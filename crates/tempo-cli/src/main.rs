@@ -1846,6 +1846,9 @@ fn map_differential_failure(reason: tempo::DifferentialDriveVerifyFailure) -> Ve
         tempo::DifferentialDriveVerifyFailure::InvalidDriveGeometry => {
             VerifyFailure::Structural(tempo::TrajectoryError::NonPositiveDriveGeometry)
         }
+        tempo::DifferentialDriveVerifyFailure::DirectionCount { .. } => {
+            VerifyFailure::Structural(tempo::TrajectoryError::InvalidDirectionCount)
+        }
     }
 }
 
