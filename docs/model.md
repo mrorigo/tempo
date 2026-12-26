@@ -33,5 +33,5 @@ heading laws whose direction interpolation never crosses zero. Differential
 drive trajectory profiles, spin/hold phases, continuous wheel limits, and
 static curvature constraints remain unimplemented. The separate exact
 `DifferentialDrive::wheel_kinematics` mapping is not a trajectory verifier.
-The CLI request schema still exposes constant heading only, and export supports
-constant heading only.
+The CLI request schema supports per-segment affine heading laws. Planned-stop
+requests and export still support constant heading only.

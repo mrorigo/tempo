@@ -181,6 +181,24 @@ impl HeadingLaw {
             end: direction,
         }
     }
+
+    /// Validates that affine interpolation never reaches the zero vector.
+    ///
+    /// # Arguments
+    ///
+    /// * `limits` - Exact arithmetic resource policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrajectoryError::InvalidHeadingLaw`] for a zero endpoint or
+    /// antipodal collinear endpoints, whose affine interpolation crosses zero.
+    pub fn validate(&self, limits: NumericLimits) -> Result<(), TrajectoryError> {
+        if heading_law_is_nonzero(self, limits)? {
+            Ok(())
+        } else {
+            Err(TrajectoryError::InvalidHeadingLaw)
+        }
+    }
 }
 
 /// Selects the one-sided jerk value at a phase boundary.
@@ -1188,13 +1206,13 @@ fn verify_inner(
             .ok_or(VerifyError::Rejected(VerifyFailure::Structural(
                 TrajectoryError::InvalidHeadingLaw,
             )))?;
-        if !heading_law_is_nonzero(heading_law, limits)
-            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
-        {
-            return Err(VerifyError::Rejected(VerifyFailure::Structural(
-                TrajectoryError::InvalidHeadingLaw,
-            )));
-        }
+        heading_law.validate(limits).map_err(|error| {
+            if error == TrajectoryError::InvalidHeadingLaw {
+                VerifyError::Rejected(VerifyFailure::Structural(error))
+            } else {
+                VerifyError::Unknown(UnknownReason::NumericLimit)
+            }
+        })?;
         let segment = candidate
             .path
             .segments()

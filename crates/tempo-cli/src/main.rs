@@ -8,11 +8,12 @@ use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 use tempo::{
     AxisLimits, BoundaryConditions, BoundaryState, Direction2, DurationRequest, ExportCheckOutcome,
-    ExportConfig, ExportOutcome, GenerateRequest, LengthConfig, MotionLimits, NumericLimits, Path,
-    PathLocation, Point2, Rational, Segment, SignedLimit, StopOutcome, StopRequest, TickScale,
-    Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome, WorkBudget, arc_length_bounds,
-    check_pose_approximation, export_trajectory, parameterize, plan_stop, verify_trajectory,
-    verify_trajectory_with_axis_limits, verify_trajectory_with_boundaries,
+    ExportConfig, ExportOutcome, GenerateRequest, HeadingLaw, LengthConfig, MotionLimits,
+    NumericLimits, Path, PathLocation, Point2, Rational, Segment, SignedLimit, StopOutcome,
+    StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome,
+    WorkBudget, arc_length_bounds, check_pose_approximation, export_trajectory, parameterize,
+    plan_stop, verify_trajectory, verify_trajectory_with_axis_limits,
+    verify_trajectory_with_boundaries,
 };
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -29,6 +30,8 @@ struct RequestDto {
     vehicle: VehicleDto,
     seconds_per_tick: Rat,
     heading: [Rat; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heading_laws: Option<Vec<HeadingLawDto>>,
     path: Vec<SegmentDto>,
     limits: LimitsDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,6 +153,13 @@ struct CubicDto {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+struct HeadingLawDto {
+    start: [Rat; 2],
+    end: [Rat; 2],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct CandidateDto {
     schema_version: u32,
     frame: String,
@@ -157,6 +167,8 @@ struct CandidateDto {
     vehicle: VehicleDto,
     seconds_per_tick: Rat,
     heading: [Rat; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heading_laws: Option<Vec<HeadingLawDto>>,
     path: Vec<SegmentDto>,
     phases: Vec<PhaseDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -365,6 +377,7 @@ fn run() -> Result<(), (u8, String)> {
                         vehicle: request_dto.vehicle.clone(),
                         seconds_per_tick: request_dto.seconds_per_tick.clone(),
                         heading: request_dto.heading.clone(),
+                        heading_laws: request_dto.heading_laws.clone(),
                         path: request_dto.path.clone(),
                         phases: trajectory
                             .phases()
@@ -382,7 +395,8 @@ fn run() -> Result<(), (u8, String)> {
                             .collect(),
                         boundaries: None,
                     };
-                    if request_dto.axis_limits.is_some() {
+                    let mut bounds = bounds;
+                    if request_dto.axis_limits.is_some() || request_dto.heading_laws.is_some() {
                         let candidate_trajectory =
                             build_candidate(&request_dto, &candidate, request.numeric_limits)?;
                         match verify_candidate(
@@ -392,17 +406,22 @@ fn run() -> Result<(), (u8, String)> {
                             &request_dto,
                             &mut budget,
                         )? {
-                            VerifyOutcome::Certified { .. } => {}
+                            VerifyOutcome::Certified {
+                                bounds: verified_bounds,
+                                ..
+                            } => bounds = verified_bounds,
                             VerifyOutcome::Rejected { reason } => {
                                 return Err((
                                     2,
-                                    format!("axis verification rejected candidate: {reason:?}"),
+                                    format!("request verification rejected candidate: {reason:?}"),
                                 ));
                             }
                             VerifyOutcome::Undetermined { reason, work } => {
                                 return Err((
                                     3,
-                                    format!("axis verification unresolved ({reason:?}): {work:?}"),
+                                    format!(
+                                        "request verification unresolved ({reason:?}): {work:?}"
+                                    ),
                                 ));
                             }
                         }
@@ -620,6 +639,11 @@ fn run() -> Result<(), (u8, String)> {
             if stop_dto.schema_version != 1 {
                 return Err(model_error("unsupported stop schema_version"));
             }
+            if stop_dto.request.heading_laws.is_some() {
+                return Err(model_error(
+                    "planned stop currently supports the constant heading field only",
+                ));
+            }
             let request = build_request(&stop_dto.request)?;
             let limits = request.numeric_limits;
             let segment = usize::try_from(stop_dto.authorized_stop.segment)
@@ -667,6 +691,7 @@ fn run() -> Result<(), (u8, String)> {
                 vehicle: stop_dto.request.vehicle.clone(),
                 seconds_per_tick: stop_dto.request.seconds_per_tick.clone(),
                 heading: stop_dto.request.heading.clone(),
+                heading_laws: None,
                 path: stop_dto.request.path.clone(),
                 phases: motion
                     .phases()
@@ -743,6 +768,7 @@ fn build_request(dto: &RequestDto) -> Result<GenerateRequest, (u8, String)> {
         ));
     }
     let limits = request_numeric_limits(dto)?;
+    let _ = build_heading_laws(dto, limits)?;
     if let Some(axis_limits) = &dto.axis_limits {
         let _ = build_axis_limits(axis_limits, limits)?;
     }
@@ -848,6 +874,55 @@ fn build_geometry(dto: &RequestDto) -> Result<(Path, Direction2, TickScale), (u8
     Ok((path, heading, tick_scale))
 }
 
+fn build_heading_laws(
+    dto: &RequestDto,
+    limits: NumericLimits,
+) -> Result<Vec<HeadingLaw>, (u8, String)> {
+    if dto.path.is_empty() || dto.path.len() > MAX_PATH_SEGMENTS {
+        return Err(model_error(format!(
+            "path must contain between 1 and {MAX_PATH_SEGMENTS} segments"
+        )));
+    }
+    let laws = match &dto.heading_laws {
+        Some(configured) => {
+            if configured.len() != dto.path.len() {
+                return Err(model_error(
+                    "heading_laws must contain exactly one entry per path segment",
+                ));
+            }
+            configured
+                .iter()
+                .map(|law| {
+                    let start = Direction2::new(
+                        law.start[0].parse(limits).map_err(model_error)?,
+                        law.start[1].parse(limits).map_err(model_error)?,
+                    )
+                    .map_err(|error| model_error(format!("invalid heading law: {error:?}")))?;
+                    let end = Direction2::new(
+                        law.end[0].parse(limits).map_err(model_error)?,
+                        law.end[1].parse(limits).map_err(model_error)?,
+                    )
+                    .map_err(|error| model_error(format!("invalid heading law: {error:?}")))?;
+                    let heading_law = HeadingLaw { start, end };
+                    heading_law
+                        .validate(limits)
+                        .map_err(|error| model_error(format!("invalid heading law: {error:?}")))?;
+                    Ok(heading_law)
+                })
+                .collect::<Result<Vec<_>, (u8, String)>>()?
+        }
+        None => {
+            let heading = Direction2::new(
+                dto.heading[0].parse(limits).map_err(model_error)?,
+                dto.heading[1].parse(limits).map_err(model_error)?,
+            )
+            .map_err(|error| model_error(format!("invalid heading: {error:?}")))?;
+            vec![HeadingLaw::constant(heading); dto.path.len()]
+        }
+    };
+    Ok(laws)
+}
+
 fn validate_budget(budget: BudgetDto) -> Result<(), (u8, String)> {
     if [
         budget.arithmetic,
@@ -896,6 +971,7 @@ fn build_candidate(
         || candidate.vehicle != request.vehicle
         || candidate.seconds_per_tick.0 != request.seconds_per_tick.0
         || candidate.heading != request.heading
+        || candidate.heading_laws != request.heading_laws
         || candidate.path != request.path
     {
         return Err((5, "candidate identity does not match request".to_owned()));
@@ -919,7 +995,14 @@ fn build_candidate(
         })
         .collect::<Result<Vec<_>, (u8, String)>>()?;
     let (path, heading, tick_scale) = build_geometry(request)?;
-    Ok(Trajectory::new(path, heading, tick_scale, phases))
+    let heading_laws = build_heading_laws(request, limits)?;
+    Ok(Trajectory::new_with_heading_laws(
+        path,
+        heading,
+        heading_laws,
+        tick_scale,
+        phases,
+    ))
 }
 
 fn verify_candidate(

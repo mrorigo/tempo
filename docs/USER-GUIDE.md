@@ -3,7 +3,8 @@
 Tempo currently exposes an exact Rust library for validated line/cubic paths,
 bounded polynomial arithmetic, holonomic translation with constant or affine
 rational heading laws, and limited constant-heading cubic/chart interchange.
-The CLI accepts version 1 JSON requests for constant-heading holonomic motion.
+The CLI accepts version 1 JSON requests for holonomic motion with a constant
+heading or one affine direction-vector heading law per path segment.
 
 ## Current supported path
 
@@ -46,7 +47,9 @@ rejected. Inputs are limited to 16 MiB and 4096 path segments. Each work-budget
 field is capped at 10,000,000 and `max_depth` at 64. A request includes
 `schema_version`, `frame`, `length_unit`, `vehicle`, `seconds_per_tick`,
 `heading`, ordered line/cubic `path`, six magnitude `limits`, a `timing` policy,
-and finite `budget` fields. Optional `numeric_limits` sets the input,
+and finite `budget` fields. Optional `heading_laws` is an array matching the
+path segment count; each item has rational `start` and `end` two-vectors. The
+interpolated direction must not cross zero. Optional `numeric_limits` sets the input,
 intermediate, and raw rational component bit caps as unsigned integer strings;
 when omitted, the specification defaults apply. Optional `axis_limits` gives
 signed x/y velocity, acceleration, and jerk intervals; every interval must

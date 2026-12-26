@@ -11,9 +11,9 @@ to construct an `EdgeTemplate`. The export checker is available as
 same-time approximation properties only; it does not establish collision
 freedom or authorize execution.
 
-The core verifier supports holonomic translation with constant or affine
-rational heading laws. The CLI request schema and exporter currently support
-constant heading only. Do not model differential-drive, steering, actuator,
+The core verifier and CLI request schema support holonomic translation with
+constant or affine rational heading laws. The planned-stop CLI and exporter
+currently support constant heading only. Do not model differential-drive, steering, actuator,
 or physical braking behavior as if the current verifier checked it.
 `DifferentialDrive::wheel_kinematics` provides the exact axle-to-wheel
 derivative map, but the trajectory verifier does not yet certify
