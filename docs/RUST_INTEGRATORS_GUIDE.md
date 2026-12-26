@@ -22,7 +22,9 @@ or physical braking behavior as if the current verifier checked it.
 `DifferentialDrive::wheel_kinematics` provides the exact axle-to-wheel
 derivative map. `verify_differential_drive_trajectory` also proves continuous
 per-wheel magnitude limits for straight fixed-heading translation and explicit
-spins; curved tangent-following profiles are reported unsupported. The `tempo` CLI provides version 1 JSON
+spins; curved tangent-following profiles are reported unsupported. The CLI
+also supports this straight/spin subset with one request-wide forward/reverse
+direction. The `tempo` CLI provides version 1 JSON
 commands for validation, length bounds, parameterization, planned stops,
 verification, sampling, and export. Its DTO is intentionally limited and does
 not represent the complete interchange schema in the specification. See the

@@ -1,13 +1,13 @@
 use num_bigint::BigInt;
 use tempo::{
     BernsteinPolynomial, BoundarySide, DifferentialDrive, DifferentialDriveVerifyFailure,
-    DifferentialDriveVerifyOutcome, Direction2, DurationRequest, ExportConfig, ExportFailure,
-    ExportOutcome, GenerateRequest, GenerationOutcome, HeadingLaw, HoldPhase, MotionLimits,
-    NumericLimits, Path, PathLocation, Point2, Rational, RotatePhase, Segment, StopOutcome,
-    StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome,
-    WheelLimits, WorkBudget, dilate_rest_phase_block, export_trajectory, flythrough_candidate,
-    flythrough_line_candidate, parameterize, plan_stop, uniformly_dilate_candidate,
-    verify_differential_drive_trajectory, verify_trajectory,
+    DifferentialDriveVerifyOutcome, Direction2, DriveDirection, DurationRequest, ExportConfig,
+    ExportFailure, ExportOutcome, GenerateRequest, GenerationOutcome, HeadingLaw, HoldPhase,
+    MotionLimits, NumericLimits, Path, PathLocation, Point2, Rational, RotatePhase, Segment,
+    StopOutcome, StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig,
+    VerifyOutcome, WheelLimits, WorkBudget, dilate_rest_phase_block, export_trajectory,
+    flythrough_candidate, flythrough_line_candidate, parameterize, plan_stop,
+    uniformly_dilate_candidate, verify_differential_drive_trajectory, verify_trajectory,
 };
 
 fn limits() -> NumericLimits {
@@ -89,6 +89,7 @@ fn differential_drive_verifier_proves_straight_wheel_limits_continuously() {
         &candidate,
         &request.limits,
         &drive,
+        DriveDirection::Forward,
         &wheel_limits,
         request.verification,
         limits(),
@@ -107,12 +108,13 @@ fn differential_drive_verifier_proves_straight_wheel_limits_continuously() {
     let too_slow_wheels = WheelLimits {
         left_speed: q(18, 1),
         right_speed: q(19, 1),
-        ..wheel_limits
+        ..wheel_limits.clone()
     };
     let rejected = verify_differential_drive_trajectory(
         &candidate,
         &request.limits,
         &drive,
+        DriveDirection::Forward,
         &too_slow_wheels,
         request.verification,
         limits(),
@@ -126,6 +128,23 @@ fn differential_drive_verifier_proves_straight_wheel_limits_continuously() {
                 quantity: tempo::WheelQuantity::Speed,
                 ..
             }
+        }
+    ));
+
+    let wrong_direction = verify_differential_drive_trajectory(
+        &candidate,
+        &request.limits,
+        &drive,
+        DriveDirection::Reverse,
+        &wheel_limits,
+        request.verification,
+        limits(),
+        &mut WorkBudget::new(0, 200_000, 0, 0),
+    );
+    assert!(matches!(
+        wrong_direction,
+        DifferentialDriveVerifyOutcome::Rejected {
+            reason: DifferentialDriveVerifyFailure::UnsupportedPhase { phase: 0 }
         }
     ));
 }
@@ -177,6 +196,7 @@ fn differential_drive_verifier_proves_explicit_spins_with_opposite_wheel_rates()
         &candidate,
         &motion,
         &DifferentialDrive::new(q(1, 2), q(1, 10)).expect("drive dimensions"),
+        DriveDirection::Forward,
         &wheel_limits,
         VerificationConfig { max_depth: 24 },
         limits(),

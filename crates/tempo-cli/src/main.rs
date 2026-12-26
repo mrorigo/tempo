@@ -10,9 +10,9 @@ use tempo::{
     AxisLimits, BoundaryConditions, BoundaryState, Direction2, DurationRequest, ExportCheckOutcome,
     ExportConfig, ExportOutcome, GenerateRequest, HeadingLaw, LengthConfig, MotionLimits,
     NumericLimits, Path, PathLocation, Point2, Rational, Segment, SignedLimit, StopOutcome,
-    StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome,
-    WorkBudget, arc_length_bounds, check_pose_approximation, export_trajectory, parameterize,
-    plan_stop, verify_trajectory, verify_trajectory_with_axis_limits,
+    StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyFailure,
+    VerifyOutcome, WorkBudget, arc_length_bounds, check_pose_approximation, export_trajectory,
+    parameterize, plan_stop, verify_trajectory, verify_trajectory_with_axis_limits,
     verify_trajectory_with_boundaries,
 };
 
@@ -42,6 +42,8 @@ struct RequestDto {
     numeric_limits: Option<NumericLimitsDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     axis_limits: Option<AxisLimitsDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wheel_limits: Option<WheelLimitsDto>,
     timing: TimingDto,
     budget: BudgetDto,
 }
@@ -90,6 +92,17 @@ struct AxisLimitsDto {
     acceleration_y: SignedRangeDto,
     jerk_x: SignedRangeDto,
     jerk_y: SignedRangeDto,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct WheelLimitsDto {
+    left_speed: Rat,
+    right_speed: Rat,
+    left_acceleration: Rat,
+    right_acceleration: Rat,
+    left_jerk: Rat,
+    right_jerk: Rat,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -455,6 +468,7 @@ fn run() -> Result<(), (u8, String)> {
                         boundaries: None,
                     };
                     let mut bounds = bounds;
+                    let mut wheel_bounds = Vec::new();
                     let total_duration = duration_ticks
                         .checked_add(&fixed_duration, request.numeric_limits)
                         .map_err(|error| {
@@ -464,6 +478,7 @@ fn run() -> Result<(), (u8, String)> {
                         || request_dto.heading_laws.is_some()
                         || request_dto.holds.is_some()
                         || request_dto.rotations.is_some()
+                        || matches!(request_dto.vehicle, VehicleDto::DifferentialDrive { .. })
                     {
                         let candidate_trajectory =
                             build_candidate(&request_dto, &candidate, request.numeric_limits)?;
@@ -473,6 +488,7 @@ fn run() -> Result<(), (u8, String)> {
                             &request,
                             &request_dto,
                             &mut budget,
+                            &mut wheel_bounds,
                         )? {
                             VerifyOutcome::Certified {
                                 bounds: verified_bounds,
@@ -508,6 +524,15 @@ fn run() -> Result<(), (u8, String)> {
                             "angular_acceleration_squared": bound.angular_acceleration_squared.canonical_string(),
                             "angular_jerk_squared": bound.angular_jerk_squared.canonical_string(),
                         })).collect::<Vec<_>>(),
+                        "wheel_bounds": wheel_bounds.iter().map(|bound| serde_json::json!({
+                            "phase": bound.phase.to_string(),
+                            "left_speed_squared": bound.left_speed_squared.canonical_string(),
+                            "right_speed_squared": bound.right_speed_squared.canonical_string(),
+                            "left_acceleration_squared": bound.left_acceleration_squared.canonical_string(),
+                            "right_acceleration_squared": bound.right_acceleration_squared.canonical_string(),
+                            "left_jerk_squared": bound.left_jerk_squared.canonical_string(),
+                            "right_jerk_squared": bound.right_jerk_squared.canonical_string(),
+                        })).collect::<Vec<_>>(),
                         "candidate": candidate,
                         "work": budget.usage().map(|value| value.to_string()),
                     });
@@ -533,7 +558,15 @@ fn run() -> Result<(), (u8, String)> {
             let request = build_request(&request_dto)?;
             let trajectory = build_candidate(&request_dto, &candidate, request.numeric_limits)?;
             let mut budget = make_budget(request_dto.budget);
-            match verify_candidate(&trajectory, &candidate, &request, &request_dto, &mut budget)? {
+            let mut wheel_bounds = Vec::new();
+            match verify_candidate(
+                &trajectory,
+                &candidate,
+                &request,
+                &request_dto,
+                &mut budget,
+                &mut wheel_bounds,
+            )? {
                 VerifyOutcome::Certified { bounds, .. } => print_json(&serde_json::json!({
                     "schema_version": 1,
                     "status": "certified",
@@ -545,6 +578,15 @@ fn run() -> Result<(), (u8, String)> {
                         "angular_speed_squared": bound.angular_speed_squared.canonical_string(),
                         "angular_acceleration_squared": bound.angular_acceleration_squared.canonical_string(),
                         "angular_jerk_squared": bound.angular_jerk_squared.canonical_string(),
+                    })).collect::<Vec<_>>(),
+                    "wheel_bounds": wheel_bounds.iter().map(|bound| serde_json::json!({
+                        "phase": bound.phase.to_string(),
+                        "left_speed_squared": bound.left_speed_squared.canonical_string(),
+                        "right_speed_squared": bound.right_speed_squared.canonical_string(),
+                        "left_acceleration_squared": bound.left_acceleration_squared.canonical_string(),
+                        "right_acceleration_squared": bound.right_acceleration_squared.canonical_string(),
+                        "left_jerk_squared": bound.left_jerk_squared.canonical_string(),
+                        "right_jerk_squared": bound.right_jerk_squared.canonical_string(),
                     })).collect::<Vec<_>>(),
                     "work": budget.usage().map(|value| value.to_string()),
                 })),
@@ -580,6 +622,7 @@ fn run() -> Result<(), (u8, String)> {
                 &request,
                 &request_dto,
                 &mut budget,
+                &mut Vec::new(),
             )? {
                 VerifyOutcome::Certified { .. } => "certified",
                 VerifyOutcome::Rejected { .. } => "rejected",
@@ -645,6 +688,7 @@ fn run() -> Result<(), (u8, String)> {
                 &request,
                 &request_dto,
                 &mut budget,
+                &mut Vec::new(),
             )? {
                 VerifyOutcome::Certified { trajectory, .. } => trajectory,
                 VerifyOutcome::Rejected { reason } => {
@@ -712,6 +756,10 @@ fn run() -> Result<(), (u8, String)> {
             if stop_dto.request.heading_laws.is_some()
                 || stop_dto.request.holds.is_some()
                 || stop_dto.request.rotations.is_some()
+                || matches!(
+                    stop_dto.request.vehicle,
+                    VehicleDto::DifferentialDrive { .. }
+                )
             {
                 return Err(model_error(
                     "planned stop currently supports the constant heading field and no hold phases",
@@ -792,6 +840,7 @@ fn run() -> Result<(), (u8, String)> {
                     &request,
                     &stop_dto.request,
                     &mut budget,
+                    &mut Vec::new(),
                 )? {
                     VerifyOutcome::Certified { .. } => {}
                     VerifyOutcome::Rejected { reason } => {
@@ -837,12 +886,8 @@ fn build_request(dto: &RequestDto) -> Result<GenerateRequest, (u8, String)> {
     if !matches!(dto.length_unit.as_str(), "m" | "mm" | "ft" | "in") {
         return Err(model_error("length_unit must be m, mm, ft, or in"));
     }
-    if !matches!(&dto.vehicle, VehicleDto::Holonomic) {
-        return Err(model_error(
-            "differential-drive requests are not supported by this build",
-        ));
-    }
     let limits = request_numeric_limits(dto)?;
+    validate_vehicle_request(dto, limits)?;
     let heading_laws = build_heading_laws(dto, limits)?;
     let holds = build_holds(dto, limits)?;
     let rotations = build_rotations(dto, limits)?;
@@ -943,6 +988,59 @@ fn build_request(dto: &RequestDto) -> Result<GenerateRequest, (u8, String)> {
         },
         numeric_limits: limits,
     })
+}
+
+fn validate_vehicle_request(dto: &RequestDto, limits: NumericLimits) -> Result<(), (u8, String)> {
+    match &dto.vehicle {
+        VehicleDto::Holonomic => {
+            if dto.wheel_limits.is_some() {
+                return Err(model_error(
+                    "wheel_limits require differential_drive vehicle kind",
+                ));
+            }
+        }
+        VehicleDto::DifferentialDrive {
+            track_width,
+            wheel_radius,
+            direction,
+        } => {
+            if !matches!(direction.as_str(), "forward" | "reverse") {
+                return Err(model_error(
+                    "differential-drive direction must be forward or reverse",
+                ));
+            }
+            let drive = tempo::DifferentialDrive::new(
+                track_width.parse(limits).map_err(model_error)?,
+                wheel_radius.parse(limits).map_err(model_error)?,
+            )
+            .map_err(|error| {
+                model_error(format!("invalid differential-drive geometry: {error:?}"))
+            })?;
+            let _ = drive;
+            build_wheel_limits(dto.wheel_limits.as_ref(), limits)?;
+        }
+    }
+    Ok(())
+}
+
+fn build_wheel_limits(
+    dto: Option<&WheelLimitsDto>,
+    limits: NumericLimits,
+) -> Result<tempo::WheelLimits, (u8, String)> {
+    let dto = dto.ok_or_else(|| model_error("differential-drive requests require wheel_limits"))?;
+    let parse = |value: &Rat| value.parse(limits).map_err(model_error);
+    let wheel_limits = tempo::WheelLimits {
+        left_speed: parse(&dto.left_speed)?,
+        right_speed: parse(&dto.right_speed)?,
+        left_acceleration: parse(&dto.left_acceleration)?,
+        right_acceleration: parse(&dto.right_acceleration)?,
+        left_jerk: parse(&dto.left_jerk)?,
+        right_jerk: parse(&dto.right_jerk)?,
+    };
+    wheel_limits
+        .validate()
+        .map_err(|error| model_error(format!("invalid wheel limits: {error:?}")))?;
+    Ok(wheel_limits)
 }
 
 fn build_geometry(dto: &RequestDto) -> Result<(Path, Direction2, TickScale), (u8, String)> {
@@ -1388,7 +1486,9 @@ fn verify_candidate(
     request: &GenerateRequest,
     request_dto: &RequestDto,
     budget: &mut WorkBudget,
+    wheel_bounds: &mut Vec<tempo::WheelPhaseBounds>,
 ) -> Result<VerifyOutcome, (u8, String)> {
+    wheel_bounds.clear();
     let boundaries = match &candidate.boundaries {
         Some(boundaries) => BoundaryConditions {
             start: boundary_state_from_dto(&boundaries.start, request.numeric_limits)?,
@@ -1396,6 +1496,78 @@ fn verify_candidate(
         },
         None => rest_boundaries(request.numeric_limits)?,
     };
+    if let VehicleDto::DifferentialDrive {
+        track_width,
+        wheel_radius,
+        direction,
+    } = &request_dto.vehicle
+    {
+        if candidate.boundaries.is_some() {
+            return Ok(VerifyOutcome::Rejected {
+                reason: VerifyFailure::Structural(tempo::TrajectoryError::BoundaryStateMismatch),
+            });
+        }
+        let drive = tempo::DifferentialDrive::new(
+            track_width
+                .parse(request.numeric_limits)
+                .map_err(model_error)?,
+            wheel_radius
+                .parse(request.numeric_limits)
+                .map_err(model_error)?,
+        )
+        .map_err(|error| model_error(format!("invalid drive geometry: {error:?}")))?;
+        let direction = match direction.as_str() {
+            "forward" => tempo::DriveDirection::Forward,
+            "reverse" => tempo::DriveDirection::Reverse,
+            _ => return Err(model_error("direction must be forward or reverse")),
+        };
+        let wheel_limits =
+            build_wheel_limits(request_dto.wheel_limits.as_ref(), request.numeric_limits)?;
+        let differential = tempo::verify_differential_drive_trajectory(
+            trajectory,
+            &request.limits,
+            &drive,
+            direction,
+            &wheel_limits,
+            request.verification,
+            request.numeric_limits,
+            budget,
+        );
+        let (certified, kinematic_bounds) = match differential {
+            tempo::DifferentialDriveVerifyOutcome::Certified {
+                trajectory,
+                kinematic_bounds,
+                wheel_bounds: verified_wheel_bounds,
+            } => {
+                wheel_bounds.extend(verified_wheel_bounds);
+                (trajectory, kinematic_bounds)
+            }
+            tempo::DifferentialDriveVerifyOutcome::Rejected { reason } => {
+                return Ok(VerifyOutcome::Rejected {
+                    reason: map_differential_failure(reason),
+                });
+            }
+            tempo::DifferentialDriveVerifyOutcome::Undetermined { reason, work } => {
+                return Ok(VerifyOutcome::Undetermined { reason, work });
+            }
+        };
+        if let Some(axis_dto) = &request_dto.axis_limits {
+            let axis_limits = build_axis_limits(axis_dto, request.numeric_limits)?;
+            return Ok(verify_trajectory_with_axis_limits(
+                certified.trajectory(),
+                &request.limits,
+                &axis_limits,
+                &boundaries,
+                request.verification,
+                request.numeric_limits,
+                budget,
+            ));
+        }
+        return Ok(VerifyOutcome::Certified {
+            trajectory: certified,
+            bounds: kinematic_bounds,
+        });
+    }
     if let Some(axis_dto) = &request_dto.axis_limits {
         let axis_limits = build_axis_limits(axis_dto, request.numeric_limits)?;
         Ok(verify_trajectory_with_axis_limits(
@@ -1424,6 +1596,36 @@ fn verify_candidate(
             request.numeric_limits,
             budget,
         ))
+    }
+}
+
+fn map_differential_failure(reason: tempo::DifferentialDriveVerifyFailure) -> VerifyFailure {
+    match reason {
+        tempo::DifferentialDriveVerifyFailure::Kinematics(reason) => reason,
+        tempo::DifferentialDriveVerifyFailure::UnsupportedPhase { phase } => {
+            VerifyFailure::UnsupportedDrivePhase { phase }
+        }
+        tempo::DifferentialDriveVerifyFailure::WheelLimitExceeded {
+            phase,
+            wheel,
+            quantity,
+            at,
+            value_squared,
+            limit_squared,
+        } => VerifyFailure::WheelLimitViolation {
+            phase,
+            wheel,
+            quantity,
+            at,
+            value_squared,
+            limit_squared,
+        },
+        tempo::DifferentialDriveVerifyFailure::InvalidWheelLimits => {
+            VerifyFailure::Structural(tempo::TrajectoryError::NonPositiveLimit)
+        }
+        tempo::DifferentialDriveVerifyFailure::InvalidDriveGeometry => {
+            VerifyFailure::Structural(tempo::TrajectoryError::NonPositiveDriveGeometry)
+        }
     }
 }
 

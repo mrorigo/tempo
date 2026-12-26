@@ -1007,6 +1007,27 @@ pub enum VerifyFailure {
     },
     /// A supported exact structural condition failed.
     Structural(TrajectoryError),
+    /// A differential-drive translation phase violated its requested direction
+    /// or contains lateral motion.
+    UnsupportedDrivePhase {
+        /// Scheduled phase containing the unsupported motion.
+        phase: usize,
+    },
+    /// A continuous per-wheel magnitude limit was exceeded.
+    WheelLimitViolation {
+        /// Scheduled phase containing the exact witness.
+        phase: usize,
+        /// Wheel that exceeded its limit.
+        wheel: crate::WheelSide,
+        /// Wheel derivative order that exceeded its limit.
+        quantity: crate::WheelQuantity,
+        /// Rational normalized phase time.
+        at: Rational,
+        /// Exact squared wheel magnitude at the witness.
+        value_squared: Rational,
+        /// Exact squared wheel magnitude limit.
+        limit_squared: Rational,
+    },
 }
 
 /// A quantity checked by the continuous verifier.
@@ -1154,10 +1175,12 @@ pub fn verify_trajectory(
 ///
 /// Returns a certified trajectory only when both the ordinary kinematic
 /// verifier and continuous wheel-limit proofs succeed.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_differential_drive_trajectory(
     candidate: &Trajectory,
     motion_limits: &MotionLimits,
     drive: &crate::DifferentialDrive,
+    direction: crate::DriveDirection,
     wheel_limits: &crate::WheelLimits,
     config: VerificationConfig,
     limits: NumericLimits,
@@ -1263,6 +1286,41 @@ pub fn verify_differential_drive_trajectory(
                     .iter()
                     .any(|coefficient| !coefficient.is_zero())
                 {
+                    return drive_rejected(DifferentialDriveVerifyFailure::UnsupportedPhase {
+                        phase: scheduled_index,
+                    });
+                }
+                let longitudinal = match polynomials
+                    .velocity_x
+                    .checked_mul(&Polynomial::new(alloc::vec![law.start.x.clone()]), limits)
+                    .and_then(|value| {
+                        value.checked_add(
+                            &polynomials.velocity_y.checked_mul(
+                                &Polynomial::new(alloc::vec![law.start.y.clone()]),
+                                limits,
+                            )?,
+                            limits,
+                        )
+                    }) {
+                    Ok(value) => value,
+                    Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                };
+                let longitudinal_bernstein =
+                    match longitudinal.to_bernstein(longitudinal.degree().unwrap_or(0), limits) {
+                        Ok(value) => value,
+                        Err(_) => return drive_unknown(UnknownReason::NumericLimit, budget),
+                    };
+                let direction_matches = match direction {
+                    crate::DriveDirection::Forward => longitudinal_bernstein
+                        .controls()
+                        .iter()
+                        .all(|control| control >= &zero),
+                    crate::DriveDirection::Reverse => longitudinal_bernstein
+                        .controls()
+                        .iter()
+                        .all(|control| control <= &zero),
+                };
+                if !direction_matches {
                     return drive_rejected(DifferentialDriveVerifyFailure::UnsupportedPhase {
                         phase: scheduled_index,
                     });

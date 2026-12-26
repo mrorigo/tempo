@@ -18,8 +18,8 @@ mod units;
 mod work;
 
 pub use drive::{
-    DerivativeTriplet, DifferentialDrive, WheelKinematics, WheelLimits, WheelPhaseBounds,
-    WheelQuantity, WheelSide,
+    DerivativeTriplet, DifferentialDrive, DriveDirection, WheelKinematics, WheelLimits,
+    WheelPhaseBounds, WheelQuantity, WheelSide,
 };
 pub use export::{
     ExportCheckFailure, ExportCheckOutcome, ExportConfig, ExportFailure, ExportOutcome,

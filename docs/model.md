@@ -41,6 +41,9 @@ acceleration, and jerk limits for straight fixed-heading translations and
 explicit spins. It rejects lateral motion and curved tangent-following phases
 as unsupported.
 The CLI request schema supports per-segment affine heading laws, fixed holds,
-and explicit rotations at route starts or knots. Planned-stop requests support
-constant heading and no holds.
+explicit rotations, and straight/spin differential-drive verification with
+continuous wheel limits. One forward or reverse direction applies to all
+translation phases in a request. Curved tangent-following differential-drive
+phases remain unsupported. Planned-stop requests support constant heading and
+no holds.
 Export rejects holds, rotations, and variable heading explicitly.

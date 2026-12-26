@@ -583,6 +583,84 @@ fn cli_parameterize_verify_and_sample_explicit_rotation() {
 }
 
 #[test]
+fn cli_differential_drive_parameterization_and_verification_include_wheel_bounds() {
+    let request_path = fixture_path("drive-request");
+    let candidate_path = fixture_path("drive-candidate");
+    let mut request: serde_json::Value =
+        serde_json::from_str(request_json()).expect("parse request fixture");
+    request["vehicle"] = serde_json::json!({
+        "kind": "differential_drive",
+        "track_width": "1/2",
+        "wheel_radius": "1/10",
+        "direction": "forward"
+    });
+    request["wheel_limits"] = serde_json::json!({
+        "left_speed": "19/1",
+        "right_speed": "19/1",
+        "left_acceleration": "10/1",
+        "right_acceleration": "10/1",
+        "left_jerk": "10/1",
+        "right_jerk": "10/1"
+    });
+    fs::write(
+        &request_path,
+        serde_json::to_vec(&request).expect("serialize drive request"),
+    )
+    .expect("write drive request");
+    let parameterized = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("parameterize")
+        .arg(&request_path)
+        .output()
+        .expect("parameterize differential drive request");
+    assert!(
+        parameterized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&parameterized.stderr)
+    );
+    let output: serde_json::Value =
+        serde_json::from_slice(&parameterized.stdout).expect("parse parameterization output");
+    assert_eq!(output["wheel_bounds"][0]["left_speed_squared"], "5625/16");
+    fs::write(
+        &candidate_path,
+        serde_json::to_vec(&output["candidate"]).expect("serialize candidate"),
+    )
+    .expect("write candidate");
+    let verified = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("verify")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .output()
+        .expect("verify differential drive candidate");
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    let verified_json: serde_json::Value =
+        serde_json::from_slice(&verified.stdout).expect("parse verification output");
+    assert_eq!(
+        verified_json["wheel_bounds"][0]["right_speed_squared"],
+        "5625/16"
+    );
+    request["wheel_limits"]["left_speed"] = serde_json::json!("18/1");
+    fs::write(
+        &request_path,
+        serde_json::to_vec(&request).expect("serialize restrictive wheel request"),
+    )
+    .expect("write restrictive wheel request");
+    let rejected = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("verify")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .output()
+        .expect("verify against restrictive wheel limit");
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("WheelLimitViolation"));
+    let _ = fs::remove_file(request_path);
+    let _ = fs::remove_file(candidate_path);
+}
+
+#[test]
 fn parameterization_replays_byte_for_byte_for_the_same_request() {
     let request_path = fixture_path("replay-request");
     fs::write(&request_path, request_json()).expect("write replay request");

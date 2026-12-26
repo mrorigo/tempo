@@ -68,8 +68,12 @@ timing. Samples identify turn intervals with `is_rotate`. Optional
 intermediate, and raw rational component bit caps as unsigned integer strings;
 when omitted, the specification defaults apply. Optional `axis_limits` gives
 signed x/y velocity, acceleration, and jerk intervals; every interval must
-contain zero. `vehicle.kind` must be `holonomic`; differential-drive
-requests are recognized and reported as unsupported.
+contain zero. A `differential_drive` vehicle supplies positive `track_width`,
+positive `wheel_radius`, and one `direction` (`forward` or `reverse`) for the
+request, plus all six positive `wheel_limits`. The CLI verifies straight
+fixed-heading translations and explicit spins with continuous per-wheel
+speed, acceleration, and jerk bounds. Curved tangent-following phases are
+reported as unsupported.
 
 ```sh
 tempo validate request.json

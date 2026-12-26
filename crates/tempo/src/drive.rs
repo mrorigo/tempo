@@ -3,6 +3,15 @@ use num_traits::Signed;
 
 use crate::{NumericLimits, Rational, TrajectoryError};
 
+/// Signed longitudinal travel direction for a differential-drive translation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DriveDirection {
+    /// Vehicle moves along its body heading.
+    Forward,
+    /// Vehicle moves opposite its body heading.
+    Reverse,
+}
+
 /// Symmetric per-wheel angular speed, acceleration, and jerk magnitude limits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WheelLimits {
