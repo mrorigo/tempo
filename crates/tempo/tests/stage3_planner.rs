@@ -147,6 +147,27 @@ fn differential_drive_verifier_proves_straight_wheel_limits_continuously() {
             reason: DifferentialDriveVerifyFailure::UnsupportedPhase { phase: 0 }
         }
     ));
+
+    let reverse_heading = Direction2::new(q(-1, 1), q(0, 1)).expect("reverse heading");
+    let reverse_candidate = Trajectory::new(
+        candidate.path().clone(),
+        reverse_heading,
+        candidate.tick_scale().clone(),
+        candidate.phases().to_vec(),
+    );
+    assert!(matches!(
+        verify_differential_drive_trajectory(
+            &reverse_candidate,
+            &request.limits,
+            &drive,
+            DriveDirection::Reverse,
+            &wheel_limits,
+            request.verification,
+            limits(),
+            &mut WorkBudget::new(0, 200_000, 0, 0),
+        ),
+        DifferentialDriveVerifyOutcome::Certified { .. }
+    ));
 }
 
 #[test]
