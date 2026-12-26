@@ -15,8 +15,8 @@ The core verifier supports holonomic translation with constant or affine
 rational heading laws, explicit fixed holds, and rest-to-rest in-place
 rotations at route knots. Rotations receive continuous angular limit proofs
 and require exact rest and heading agreement with adjacent translations. The
-CLI supports affine heading laws and fixed holds; rotation requests remain
-Rust API only. The planned-stop CLI supports constant heading without holds;
+CLI supports affine heading laws, fixed holds, and explicit rotations. The
+planned-stop CLI supports constant heading without holds;
 the exporter rejects holds, rotations, and variable heading. Do not model differential-drive, steering, actuator,
 or physical braking behavior as if the current verifier checked it.
 `DifferentialDrive::wheel_kinematics` provides the exact axle-to-wheel

@@ -36,7 +36,7 @@ rest/heading agreement with adjacent translations. Differential-drive
 trajectory profiles, continuous wheel limits, and static curvature constraints
 remain unimplemented. The separate exact
 `DifferentialDrive::wheel_kinematics` mapping is not a trajectory verifier.
-The CLI request schema supports per-segment affine heading laws and fixed holds
-at route starts or knots. Rotation phases are currently available through the
-Rust API only. Planned-stop requests support constant heading and no holds.
+The CLI request schema supports per-segment affine heading laws, fixed holds,
+and explicit rotations at route starts or knots. Planned-stop requests support
+constant heading and no holds.
 Export rejects holds, rotations, and variable heading explicitly.

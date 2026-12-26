@@ -56,7 +56,13 @@ interpolated direction must not cross zero. Optional `holds` lists fixed
 stationary durations at the route start or after a segment, with an explicit
 heading. Hold headings must match adjacent translations, and the verifier
 requires rest at each adjacent phase boundary. Fixed holds count toward the
-requested total timing. Optional `numeric_limits` sets the input,
+requested total timing. Optional `rotations` lists an authorized in-place turn
+at the route start or after a segment. Each turn gives `start` and `end`
+rational direction vectors, Bernstein `progress_controls`, and positive
+`duration_ticks`. Turns must be monotone, rest-to-rest, and heading-compatible
+with adjacent translations; fixed turn durations count toward requested total
+timing. Samples identify turn intervals with `is_rotate`. Optional
+`numeric_limits` sets the input,
 intermediate, and raw rational component bit caps as unsigned integer strings;
 when omitted, the specification defaults apply. Optional `axis_limits` gives
 signed x/y velocity, acceleration, and jerk intervals; every interval must

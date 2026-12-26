@@ -34,6 +34,8 @@ struct RequestDto {
     heading_laws: Option<Vec<HeadingLawDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     holds: Option<Vec<HoldDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotations: Option<Vec<RotateDto>>,
     path: Vec<SegmentDto>,
     limits: LimitsDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,6 +174,18 @@ struct HoldDto {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+struct RotateDto {
+    /// Omitted for a turn at the route start; otherwise a canonical segment index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_segment: Option<String>,
+    start: [Rat; 2],
+    end: [Rat; 2],
+    progress_controls: Vec<Rat>,
+    duration_ticks: Rat,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct CandidateDto {
     schema_version: u32,
     frame: String,
@@ -183,6 +197,8 @@ struct CandidateDto {
     heading_laws: Option<Vec<HeadingLawDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     holds: Option<Vec<HoldDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotations: Option<Vec<RotateDto>>,
     path: Vec<SegmentDto>,
     phases: Vec<PhaseDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,6 +392,7 @@ fn run() -> Result<(), (u8, String)> {
             let request_dto = read_json::<RequestDto>(&first)?;
             let request = build_request(&request_dto)?;
             let holds = build_holds(&request_dto, request.numeric_limits)?;
+            let rotations = build_rotations(&request_dto, request.numeric_limits)?;
             let hold_duration = holds
                 .iter()
                 .try_fold(
@@ -387,10 +404,18 @@ fn run() -> Result<(), (u8, String)> {
                 .map_err(|error| {
                     model_error(format!("hold duration arithmetic failed: {error:?}"))
                 })?;
+            let fixed_duration = rotations
+                .iter()
+                .try_fold(hold_duration, |sum, rotate| {
+                    sum.checked_add(&rotate.duration_ticks, request.numeric_limits)
+                })
+                .map_err(|error| {
+                    model_error(format!("fixed phase duration arithmetic failed: {error:?}"))
+                })?;
             let mut generation_request = request.clone();
             generation_request.duration = movement_duration_request(
                 request.duration,
-                &hold_duration,
+                &fixed_duration,
                 request.numeric_limits,
             )?;
             let mut budget = make_budget(request_dto.budget);
@@ -411,6 +436,7 @@ fn run() -> Result<(), (u8, String)> {
                         heading: request_dto.heading.clone(),
                         heading_laws: request_dto.heading_laws.clone(),
                         holds: request_dto.holds.clone(),
+                        rotations: request_dto.rotations.clone(),
                         path: request_dto.path.clone(),
                         phases: trajectory
                             .phases()
@@ -430,13 +456,14 @@ fn run() -> Result<(), (u8, String)> {
                     };
                     let mut bounds = bounds;
                     let total_duration = duration_ticks
-                        .checked_add(&hold_duration, request.numeric_limits)
+                        .checked_add(&fixed_duration, request.numeric_limits)
                         .map_err(|error| {
                             model_error(format!("total duration overflow: {error:?}"))
                         })?;
                     if request_dto.axis_limits.is_some()
                         || request_dto.heading_laws.is_some()
                         || request_dto.holds.is_some()
+                        || request_dto.rotations.is_some()
                     {
                         let candidate_trajectory =
                             build_candidate(&request_dto, &candidate, request.numeric_limits)?;
@@ -578,6 +605,7 @@ fn run() -> Result<(), (u8, String)> {
                     "phase": state.phase_index.to_string(),
                     "segment": state.segment.to_string(),
                                 "is_hold": state.is_hold,
+                    "is_rotate": state.is_rotate,
                     "progress": state.progress.canonical_string(),
                     "position": [state.position.x.canonical_string(), state.position.y.canonical_string()],
                     "velocity": [state.velocity_x.canonical_string(), state.velocity_y.canonical_string()],
@@ -681,7 +709,10 @@ fn run() -> Result<(), (u8, String)> {
             if stop_dto.schema_version != 1 {
                 return Err(model_error("unsupported stop schema_version"));
             }
-            if stop_dto.request.heading_laws.is_some() || stop_dto.request.holds.is_some() {
+            if stop_dto.request.heading_laws.is_some()
+                || stop_dto.request.holds.is_some()
+                || stop_dto.request.rotations.is_some()
+            {
                 return Err(model_error(
                     "planned stop currently supports the constant heading field and no hold phases",
                 ));
@@ -735,6 +766,7 @@ fn run() -> Result<(), (u8, String)> {
                 heading: stop_dto.request.heading.clone(),
                 heading_laws: None,
                 holds: None,
+                rotations: None,
                 path: stop_dto.request.path.clone(),
                 phases: motion
                     .phases()
@@ -813,6 +845,16 @@ fn build_request(dto: &RequestDto) -> Result<GenerateRequest, (u8, String)> {
     let limits = request_numeric_limits(dto)?;
     let heading_laws = build_heading_laws(dto, limits)?;
     let holds = build_holds(dto, limits)?;
+    let rotations = build_rotations(dto, limits)?;
+    if holds.iter().any(|hold| {
+        rotations
+            .iter()
+            .any(|rotate| rotate.after_segment == hold.after_segment)
+    }) {
+        return Err(model_error(
+            "a path knot cannot contain both a hold and a rotation",
+        ));
+    }
     for hold in &holds {
         let law_index = hold.after_segment.unwrap_or(0);
         let law = heading_laws
@@ -993,8 +1035,13 @@ fn build_heading_laws(
         dto.heading[1].parse(limits).map_err(model_error)?,
     )
     .map_err(|error| model_error(format!("invalid heading: {error:?}")))?;
+    let has_start_rotation = dto.rotations.as_ref().is_some_and(|rotations| {
+        rotations
+            .iter()
+            .any(|rotate| rotate.after_segment.is_none())
+    });
     if let Some(first) = laws.first() {
-        if !directions_match(&reference, &first.start, limits)? {
+        if !has_start_rotation && !directions_match(&reference, &first.start, limits)? {
             return Err(model_error(
                 "heading must match the first heading law direction",
             ));
@@ -1084,6 +1131,83 @@ fn build_holds(
         previous_slot = Some(slot);
     }
     Ok(holds)
+}
+
+fn build_rotations(
+    dto: &RequestDto,
+    limits: NumericLimits,
+) -> Result<Vec<tempo::RotatePhase>, (u8, String)> {
+    let Some(configured) = &dto.rotations else {
+        return Ok(Vec::new());
+    };
+    if configured.len() > dto.path.len() + 1 {
+        return Err(model_error("rotations exceed the number of path knots"));
+    }
+    let rotations = configured
+        .iter()
+        .map(|rotate| {
+            let after_segment = rotate
+                .after_segment
+                .as_deref()
+                .map(|value| parse_knot_index(value, dto.path.len(), "rotation"))
+                .transpose()?;
+            let duration_ticks = rotate.duration_ticks.parse(limits).map_err(model_error)?;
+            if duration_ticks.numerator().sign() != num_bigint::Sign::Plus {
+                return Err(model_error("rotation duration must be positive"));
+            }
+            let start = Direction2::new(
+                rotate.start[0].parse(limits).map_err(model_error)?,
+                rotate.start[1].parse(limits).map_err(model_error)?,
+            )
+            .map_err(|error| model_error(format!("invalid rotation start heading: {error:?}")))?;
+            let end = Direction2::new(
+                rotate.end[0].parse(limits).map_err(model_error)?,
+                rotate.end[1].parse(limits).map_err(model_error)?,
+            )
+            .map_err(|error| model_error(format!("invalid rotation end heading: {error:?}")))?;
+            let controls = rotate
+                .progress_controls
+                .iter()
+                .map(|value| value.parse(limits).map_err(model_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(tempo::RotatePhase {
+                after_segment,
+                heading_law: HeadingLaw { start, end },
+                progress: tempo::BernsteinPolynomial::new(controls),
+                duration_ticks,
+            })
+        })
+        .collect::<Result<Vec<_>, (u8, String)>>()?;
+    let mut previous_slot = None;
+    for rotate in &rotations {
+        let slot = rotate.after_segment.map_or(0, |index| index + 1);
+        if previous_slot.is_some_and(|previous| previous >= slot) {
+            return Err(model_error(
+                "rotations must use unique increasing path knots",
+            ));
+        }
+        previous_slot = Some(slot);
+    }
+    Ok(rotations)
+}
+
+fn parse_knot_index(value: &str, segment_count: usize, label: &str) -> Result<usize, (u8, String)> {
+    let parsed = value
+        .parse::<u64>()
+        .map_err(|_| model_error(format!("{label} segment must be a canonical u64 string")))?;
+    if parsed.to_string() != value {
+        return Err(model_error(format!(
+            "{label} segment must be a canonical u64 string"
+        )));
+    }
+    let index = usize::try_from(parsed)
+        .map_err(|_| model_error(format!("{label} segment index is out of range")))?;
+    if index >= segment_count {
+        return Err(model_error(format!(
+            "{label} segment index is out of range"
+        )));
+    }
+    Ok(index)
 }
 
 fn movement_duration_request(
@@ -1217,6 +1341,7 @@ fn build_candidate(
         || candidate.heading != request.heading
         || candidate.heading_laws != request.heading_laws
         || candidate.holds != request.holds
+        || candidate.rotations != request.rotations
         || candidate.path != request.path
     {
         return Err((5, "candidate identity does not match request".to_owned()));
@@ -1242,11 +1367,13 @@ fn build_candidate(
     let (path, heading, tick_scale) = build_geometry(request)?;
     let heading_laws = build_heading_laws(request, limits)?;
     let holds = build_holds(request, limits)?;
-    Ok(Trajectory::new_with_phases(
+    let rotations = build_rotations(request, limits)?;
+    Ok(Trajectory::new_with_stationary_phases(
         path,
         heading,
         heading_laws,
         holds,
+        rotations,
         tick_scale,
         phases,
     ))
