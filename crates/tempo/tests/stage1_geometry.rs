@@ -1,7 +1,7 @@
 use num_bigint::BigInt;
 use tempo::{
-    LengthConfig, NumericLimits, Path, Point2, Polynomial, Rational, RegularityProof, Segment,
-    WorkBudget, arc_length_bounds,
+    LengthConfig, NumericLimits, Path, Point2, Polynomial, Rational, RationalInterval,
+    RegularityProof, Segment, WorkBudget, arc_length_bounds,
 };
 
 fn limits() -> NumericLimits {
@@ -135,6 +135,19 @@ fn line_length_enclosure_contains_exact_five() {
     assert!(bounds.upper >= rational(5, 1));
     assert!(bounds.tolerance_met);
     assert_eq!(budget.usage()[1], 1);
+}
+
+#[test]
+fn square_root_detects_perfect_rational_squares_without_refinement() {
+    let value =
+        RationalInterval::new(rational(100, 1), rational(100, 1)).expect("nonnegative singleton");
+    let mut budget = WorkBudget::new(0, 0, 0, 0);
+    let bracket = value
+        .sqrt_bracket(0, limits(), &mut budget)
+        .expect("exact integer square root");
+    assert_eq!(bracket.lower, rational(10, 1));
+    assert_eq!(bracket.upper, rational(10, 1));
+    assert_eq!(budget.usage()[2], 0);
 }
 
 #[test]

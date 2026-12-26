@@ -206,6 +206,14 @@ fn sqrt_rational(
     }
     let numerator = value.numerator().abs();
     let denominator = value.denominator().clone();
+    let numerator_root = numerator.sqrt();
+    let denominator_root = denominator.sqrt();
+    if &numerator_root * &numerator_root == numerator
+        && &denominator_root * &denominator_root == denominator
+    {
+        let exact = Rational::new(numerator_root, denominator_root, limits)?;
+        return Ok((exact.clone(), exact));
+    }
     let upper_integer = max(numerator, denominator);
     let mut lower = Rational::zero(limits)?;
     let mut upper = Rational::from_integer(upper_integer, limits)?;

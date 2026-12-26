@@ -66,7 +66,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 3 — conservative rest-to-rest generation
 
-**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. Explicit holds/turns, proven-infeasible witnesses, CLI request parsing, and duration fitting with fixed holds are absent.
+**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. The CLI has a strict limited version 1 DTO with `validate`, `length`, `parameterize`, and `verify`; schema-complete interchange, sample/export/stop commands, explicit holds/turns, proven-infeasible witnesses, and duration fitting with fixed holds remain absent.
 
 **Scope**
 
@@ -101,7 +101,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 5 — certified export and scheduler templates
 
-**Status:** Partial. Constant-heading time-aligned cubic/chart export, a rechecking function, and a minimal fixed-duration edge wrapper are present. Versioned DTOs/CLI, frames and uncertainty/profile validation, export certificate records, heterogeneous profile alignment, and actual ecosystem adapters are absent.
+**Status:** Partial. Constant-heading time-aligned cubic/chart export, a rechecking function, and a minimal fixed-duration edge wrapper are present. The limited version 1 CLI DTO binds frame, unit, vehicle kind, and source path identity. Versioned export DTOs, uncertainty/profile validation, export certificate records, heterogeneous profile alignment, and actual ecosystem adapters remain absent.
 
 **Scope**
 
@@ -132,7 +132,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 - All mandatory stages are complete; no placeholder implementation remains in a required path.
 - Required CI commands in SPEC.md §17 pass, or any unavailable target/toolchain is documented with evidence and scope.
-- No first-party production unsafe code; no_std + alloc and supported serde configurations are verified.
+- No first-party production unsafe code; no_std + alloc and the limited CLI serde configuration is verified.
 - Release notes and documentation make no physical safety, collision-freedom, or time-optimality claims beyond proven behavior.
 
 ## Cross-stage review checklist
