@@ -543,6 +543,8 @@ pub enum TrajectoryError {
     ZeroDirection,
     /// A mandatory positive magnitude limit is zero or negative.
     NonPositiveLimit,
+    /// Differential-drive track width or wheel radius is zero or negative.
+    NonPositiveDriveGeometry,
     /// A signed interval is reversed or does not contain zero.
     InvalidSignedLimit,
     /// A requested sample lies outside `[0, duration]`.

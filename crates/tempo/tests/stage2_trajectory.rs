@@ -1,9 +1,9 @@
 use num_bigint::BigInt;
 use tempo::{
-    AxisLimits, AxisQuantity, BoundaryConditions, BoundaryState, CoordinateAxis, Direction2,
-    MotionLimits, NumericLimits, Path, Point2, Rational, Segment, SignedLimit, TickScale,
-    Trajectory, TranslationPhase, VerificationConfig, VerifyFailure, VerifyOutcome, WorkBudget,
-    verify_trajectory, verify_trajectory_with_axis_limits,
+    AxisLimits, AxisQuantity, BoundaryConditions, BoundaryState, CoordinateAxis, DerivativeTriplet,
+    DifferentialDrive, Direction2, MotionLimits, NumericLimits, Path, Point2, Rational, Segment,
+    SignedLimit, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyFailure,
+    VerifyOutcome, WorkBudget, verify_trajectory, verify_trajectory_with_axis_limits,
 };
 
 fn limits() -> NumericLimits {
@@ -185,4 +185,55 @@ fn verifier_certifies_signed_axis_limits_and_returns_exact_violation_witness() {
             }
         } if at == q(1, 2) && value == q(15, 8)
     ));
+}
+
+#[test]
+fn differential_drive_wheel_rates_match_forward_reverse_and_spin_references() {
+    let drive = DifferentialDrive::new(q(1, 2), q(1, 10)).expect("positive geometry");
+    let angular_zero = DerivativeTriplet {
+        value: q(0, 1),
+        derivative: q(0, 1),
+        second_derivative: q(0, 1),
+    };
+    let forward = DerivativeTriplet {
+        value: q(2, 1),
+        derivative: q(1, 1),
+        second_derivative: q(3, 1),
+    };
+    let forward_wheels = drive
+        .wheel_kinematics(&forward, &angular_zero, limits())
+        .expect("forward wheel state");
+    assert_eq!(forward_wheels.left.value, q(20, 1));
+    assert_eq!(forward_wheels.right.value, q(20, 1));
+    assert_eq!(forward_wheels.left.derivative, q(10, 1));
+    assert_eq!(forward_wheels.right.second_derivative, q(30, 1));
+
+    let reverse = DerivativeTriplet {
+        value: q(-2, 1),
+        derivative: q(-1, 1),
+        second_derivative: q(-3, 1),
+    };
+    let reverse_wheels = drive
+        .wheel_kinematics(&reverse, &angular_zero, limits())
+        .expect("reverse wheel state");
+    assert_eq!(reverse_wheels.left.value, q(-20, 1));
+    assert_eq!(reverse_wheels.right.value, q(-20, 1));
+
+    let spin = DerivativeTriplet {
+        value: q(4, 1),
+        derivative: q(2, 1),
+        second_derivative: q(6, 1),
+    };
+    let stopped_axle = DerivativeTriplet {
+        value: q(0, 1),
+        derivative: q(0, 1),
+        second_derivative: q(0, 1),
+    };
+    let spin_wheels = drive
+        .wheel_kinematics(&stopped_axle, &spin, limits())
+        .expect("spin wheel state");
+    assert_eq!(spin_wheels.left.value, q(-10, 1));
+    assert_eq!(spin_wheels.right.value, q(10, 1));
+    assert_eq!(spin_wheels.left.derivative, q(-5, 1));
+    assert_eq!(spin_wheels.right.second_derivative, q(15, 1));
 }

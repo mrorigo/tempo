@@ -48,7 +48,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 2 — trajectory representation and independent verifier
 
-**Status:** Partial. Exact sampling, explicit rest or caller-supplied boundary states, continuous magnitude and signed world-axis checks, plus exact zero angular states/bounds, are present for constant-heading holonomic translation. Differential drive, variable heading, holds/rotations, wheel limits, and certificate records are absent.
+**Status:** Partial. Exact sampling, explicit rest or caller-supplied boundary states, continuous magnitude and signed world-axis checks, plus exact zero angular states/bounds, are present for constant-heading holonomic translation. An exact differential-drive axle-to-wheel derivative mapping is implemented and checked against forward, reverse, and spin references. Differential-drive trajectory profiles and continuous wheel-limit verification, variable heading, holds/rotations, and certificate records are still absent.
 
 **Scope**
 

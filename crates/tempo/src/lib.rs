@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+mod drive;
 mod export;
 mod geometry;
 mod interval;
@@ -16,6 +17,7 @@ mod trajectory;
 mod units;
 mod work;
 
+pub use drive::{DerivativeTriplet, DifferentialDrive, WheelKinematics};
 pub use export::{
     ExportCheckFailure, ExportCheckOutcome, ExportConfig, ExportFailure, ExportOutcome,
     ExportPiece, ExportRotation, PoseApproximation, check_pose_approximation, export_trajectory,

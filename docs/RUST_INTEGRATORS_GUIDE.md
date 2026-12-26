@@ -13,7 +13,10 @@ freedom or authorize execution.
 
 Current supported motion is constant-heading holonomic translation. Do not
 model differential-drive, steering, actuator, or physical braking behavior as
-if the current verifier checked it. The `tempo` CLI provides version 1 JSON
+if the current verifier checked it. `DifferentialDrive::wheel_kinematics`
+provides the exact axle-to-wheel derivative map, but the trajectory verifier
+does not yet certify differential-drive profiles or wheel limits. The `tempo`
+CLI provides version 1 JSON
 commands for validation, length bounds, parameterization, planned stops,
 verification, sampling, and export. Its DTO is intentionally limited and does
 not represent the complete interchange schema in the specification. See the
