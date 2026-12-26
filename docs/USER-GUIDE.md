@@ -19,6 +19,9 @@ heading or one affine direction-vector heading law per path segment.
    chart approximations, then call `check_pose_approximation` when accepting a
    supplied approximation.
 
+Export covers fixed stationary holds as constant-position pieces. In-place
+rotations and variable heading laws remain outside the export subset.
+
 The baseline generator uses one rest-to-rest quintic per original segment and
 stops at every segment boundary. A deterministic line/cubic fly-through constructor is available separately. It
 requires compatible tangent direction and endpoint curvature, and still requires
