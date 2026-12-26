@@ -33,7 +33,8 @@ claimed; rerun the audit when the database can be reached.
 **Status:** Accepted for Stage 0
 
 Use a two-member Cargo workspace with the core library and a standard-library
-CLI shell. Set edition 2024 and MSRV 1.85, matching SPEC.md §1.2. The CLI has no
-command behavior yet; parsing and application dependencies wait until Stage 3.
-The core defaults to `no_std + alloc`, exposes an opt-in `std` feature, and
-forbids unsafe code.
+CLI shell. Set edition 2024 and MSRV 1.85, matching SPEC.md §1.2. The initial
+CLI shell was later extended with a limited version 1 JSON interface for
+validation, length bounds, parameterization, planned stops, verification,
+sampling, and export. The core defaults to `no_std + alloc`, exposes an opt-in
+`std` feature, and forbids unsafe code.

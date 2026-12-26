@@ -13,5 +13,8 @@ freedom or authorize execution.
 
 Current supported motion is constant-heading holonomic translation. Do not
 model differential-drive, steering, actuator, or physical braking behavior as
-if the current verifier checked it. The CLI and JSON DTO layer are not yet
-implemented. See the [user guide](USER-GUIDE.md) and [integration status](integration.md).
+if the current verifier checked it. The `tempo` CLI provides version 1 JSON
+commands for validation, length bounds, parameterization, planned stops,
+verification, sampling, and export. Its DTO is intentionally limited and does
+not represent the complete interchange schema in the specification. See the
+[user guide](USER-GUIDE.md) and [integration status](integration.md).
