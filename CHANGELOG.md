@@ -26,5 +26,6 @@
   remain pending.
 - A fresh RustSec audit checked 1,691 advisories and found no vulnerabilities.
   The database update is dated 2026-12-24.
-- Benchmark memory/allocation data and several SPEC.md §18 workloads remain
-  unmeasured. See `docs/benchmarks.md`.
+- Benchmark allocation counts and several SPEC.md §18 workloads remain
+  unmeasured. Peak RSS was recorded for the measured workload. See
+  `docs/benchmarks.md`.

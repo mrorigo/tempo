@@ -107,10 +107,6 @@ fn main() {
         latency_ns.sort_unstable();
         let percentile = |percent: usize| latency_ns[((latency_ns.len() - 1) * percent) / 100];
         let elapsed = started_all.elapsed().as_nanos();
-        let mut sample_ns = Vec::new();
-        let mut export_ns = 0_u128;
-        let mut export_piece_count = 0_usize;
-        let mut export_certified = false;
         if let Some(source) = first_certified {
             let mut differential_latency_ns = Vec::new();
             let mut differential_certified = 0_u64;
@@ -165,62 +161,75 @@ fn main() {
             let sample_started = Instant::now();
             for index in 0..=100_i64 {
                 let at_ticks = q(index * i64::try_from(segments).unwrap_or(1) / 10, 10);
-                let started = Instant::now();
                 let _ = source
                     .trajectory()
                     .sample(&at_ticks, NumericLimits::spec_default());
-                sample_ns.push(started.elapsed().as_nanos());
             }
             let sample_total_ns = sample_started.elapsed().as_nanos();
             let identity = ExportIdentity {
                 frame: FrameId::new(String::from("benchmark/map")).expect("benchmark frame"),
                 length_unit: LengthUnit::Meter,
             };
-            let config = ExportConfig {
-                max_position_error: q(1, 100),
-                max_angle_error: q(1, 100),
-                max_pieces: 2_048,
-                chart_resolution: 8,
-                max_depth: 12,
-            };
-            let mut export_budget = WorkBudget::new(0, 100_000, 0, 100_000);
-            let export_started = Instant::now();
-            match export_trajectory(
-                &source,
-                &identity,
-                &config,
-                NumericLimits::spec_default(),
-                &mut export_budget,
-            ) {
-                ExportOutcome::Certified(approximation) => {
-                    export_certified = matches!(
-                        check_pose_approximation(
-                            &source,
-                            &approximation,
-                            &identity,
-                            &config,
-                            NumericLimits::spec_default(),
-                            &mut WorkBudget::new(0, 100_000, 0, 100_000),
-                        ),
-                        tempo::ExportCheckOutcome::Certified
-                    );
-                    export_piece_count = approximation.pieces.len();
-                }
-                ExportOutcome::Uncertified(reason) => {
-                    println!("case={name}_export_failure={reason:?}")
-                }
-                ExportOutcome::BudgetExhausted { .. } => {
-                    println!("case={name}_export_failure=budget")
-                }
+            for tolerance in [q(1, 10), q(1, 100), q(1, 1_000)] {
+                let config = ExportConfig {
+                    max_position_error: tolerance.clone(),
+                    max_angle_error: tolerance.clone(),
+                    max_pieces: 8_192,
+                    chart_resolution: 8,
+                    max_depth: 16,
+                };
+                let mut export_budget = WorkBudget::new(0, 1_000_000, 0, 100_000);
+                let export_started = Instant::now();
+                let (result, piece_count) = match export_trajectory(
+                    &source,
+                    &identity,
+                    &config,
+                    NumericLimits::spec_default(),
+                    &mut export_budget,
+                ) {
+                    ExportOutcome::Certified(approximation) => {
+                        let checked = matches!(
+                            check_pose_approximation(
+                                &source,
+                                &approximation,
+                                &identity,
+                                &config,
+                                NumericLimits::spec_default(),
+                                &mut WorkBudget::new(0, 1_000_000, 0, 100_000),
+                            ),
+                            tempo::ExportCheckOutcome::Certified
+                        );
+                        (
+                            if checked {
+                                "certified"
+                            } else {
+                                "checker_rejected"
+                            },
+                            approximation.pieces.len(),
+                        )
+                    }
+                    ExportOutcome::Uncertified(reason) => (
+                        match reason {
+                            tempo::ExportFailure::PieceLimit => "piece_limit",
+                            _ => "uncertified",
+                        },
+                        0,
+                    ),
+                    ExportOutcome::BudgetExhausted { .. } => ("budget_exhausted", 0),
+                };
+                println!(
+                    "case={name}_export tolerance={} result={result} pieces={piece_count} elapsed_ns={}",
+                    tolerance.canonical_string(),
+                    export_started.elapsed().as_nanos(),
+                );
             }
-            export_ns = export_started.elapsed().as_nanos();
             println!(
                 "case={name}_sampling sample_count=101 total_ns={sample_total_ns} mean_sample_ns={}",
                 sample_total_ns / 101
             );
         }
         println!(
-            "case={name} segments={segments} iterations={iterations} certified={certified} rejected={} unresolved={unresolved} cert_rate_ppm={} p50_ns={} p95_ns={} p99_ns={} max_ns={} throughput_per_s={} mean_subdivision_work={} mean_duration_ticks={} export_certified={export_certified} export_ns={export_ns} export_pieces={export_piece_count}",
+            "case={name} segments={segments} iterations={iterations} certified={certified} rejected={} unresolved={unresolved} cert_rate_ppm={} p50_ns={} p95_ns={} p99_ns={} max_ns={} throughput_per_s={} mean_subdivision_work={} mean_duration_ticks={}",
             iterations - certified - unresolved,
             certified * 1_000_000 / iterations,
             percentile(50),
