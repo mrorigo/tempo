@@ -119,7 +119,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 6 — hardening and v0.1 publication
 
-**Status:** Partial. CI includes MSRV/stable checks, release tests, docs, and a straight-line microbenchmark. The full property/fuzz matrix, benchmark programme and results, cross-target checks, package audit, and publication checklist remain open. RustSec audit is pending network access.
+**Status:** Partial. CI includes MSRV/stable checks, release tests, docs, and a straight-line microbenchmark. The CLI has a byte-for-byte deterministic replay regression for a fixed generation request. The full property/fuzz matrix, benchmark programme and results, cross-target checks, package audit, and publication checklist remain open. RustSec audit is pending network access.
 
 **Scope**
 

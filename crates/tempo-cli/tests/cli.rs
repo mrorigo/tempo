@@ -334,3 +334,31 @@ fn cli_accepts_and_validates_configured_numeric_limits() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("invalid numeric limits"));
     let _ = fs::remove_file(request_path);
 }
+
+#[test]
+fn parameterization_replays_byte_for_byte_for_the_same_request() {
+    let request_path = fixture_path("replay-request");
+    fs::write(&request_path, request_json()).expect("write replay request");
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_tempo"))
+            .arg("parameterize")
+            .arg(&request_path)
+            .output()
+            .expect("run parameterize")
+    };
+    let first = run();
+    let second = run();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(first.stdout, second.stdout);
+    assert_eq!(first.stderr, second.stderr);
+    let _ = fs::remove_file(request_path);
+}
