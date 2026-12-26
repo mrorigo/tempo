@@ -24,7 +24,7 @@
   local crates.io patch for the unpublished `tempo` 0.1.0 dependency. Both
   packages verified locally; publication and registry-backed CLI verification
   remain pending.
-- The RustSec advisory database was cached without freshness metadata; no
-  advisories were found in that cache. A current online audit remains pending.
+- A fresh RustSec audit checked 1,691 advisories and found no vulnerabilities.
+  The database update is dated 2026-12-24.
 - Benchmark memory/allocation data and several SPEC.md §18 workloads remain
   unmeasured. See `docs/benchmarks.md`.

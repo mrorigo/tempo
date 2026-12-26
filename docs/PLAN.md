@@ -119,7 +119,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 6 — hardening and v0.1 publication
 
-**Status:** Partial. Added a 10,000-case deterministic rational arithmetic oracle, sanitizer fuzz targets for core trajectory/export input and CLI JSON input, bounded fuzz smoke CI, WebAssembly and Linux musl core checks, package metadata/license review, a release changelog, and measured straight-line chain/sampling/export results. The CLI replay regression remains active. The full SPEC §18 workload matrix, memory/allocation measurements, current online RustSec audit, registry-backed CLI package verification, and completion of partial Stage 2–4 requirements remain open. The cached RustSec database had 1,641 advisories and no findings, but reported no freshness metadata. Local Rust 1.85 cross-target checks could not run because those targets are not installed for that toolchain; CI checks those targets on stable.
+**Status:** Partial. Added a 10,000-case deterministic rational arithmetic oracle, sanitizer fuzz targets for core trajectory/export input and CLI JSON input, bounded fuzz smoke CI, WebAssembly and Linux musl core checks, package metadata/license review, a release changelog, and measured straight/cubic holonomic, straight differential-drive, sampling, and export/check workloads. The CLI replay regression remains active. The full SPEC §18 workload matrix, memory/allocation measurements, and completion of partial Stage 2–4 requirements remain open. A fresh RustSec scan on 2026-12-26 checked 1,691 advisories, reported zero findings, and identified a database update from 2026-12-24. Both package archives verified locally; CLI verification used a local crates.io patch for the unpublished core package. Local Rust 1.85 cross-target checks could not run because those targets are not installed for that toolchain; CI checks those targets on stable.
 
 **Scope**
 
@@ -130,9 +130,9 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 **Exit gate**
 
-- **Not met yet.** Stage 2–4 statuses above still list required implementation gaps, and SPEC §18 workloads for cubic/high-curvature paths, differential-drive profiles, rejected joins, warehouse corners, scheduler template precomputation, memory, and allocation remain unmeasured.
-- The implemented local quality gates pass; CI now includes MSRV/stable checks, release tests, docs, no-default-feature checks, target builds, and bounded nightly fuzz smoke runs. The RustSec database check requires a fresh online database before publication.
-- Core and CLI package manifests and license contents were reviewed. Core packaging succeeds locally; CLI packaging is prepared with a local patch for the not-yet-published `tempo` dependency, so registry-backed verification remains pending.
+- **Not met yet.** Stage 2–4 statuses above still list required implementation gaps, and SPEC §18 workloads for high-curvature paths, rejected joins, warehouse corners, scheduler template precomputation, memory, and allocation remain unmeasured.
+- The implemented local quality gates pass; CI now includes MSRV/stable checks, release tests, docs, no-default-feature checks, target builds, and bounded nightly fuzz smoke runs. The fresh RustSec scan found no advisories for the current lockfile.
+- Core and CLI package manifests and license contents were reviewed. Both archives pass local Cargo package verification; CLI verification uses a local patch for the not-yet-published core dependency.
 - no_std + alloc, limited CLI serde, and production `forbid(unsafe_code)` are present. Release notes and user docs state the physical, collision, and optimality assurance boundaries.
 
 ## Cross-stage review checklist

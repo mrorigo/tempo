@@ -2,10 +2,11 @@ use std::time::Instant;
 
 use num_bigint::BigInt;
 use tempo::{
-    Direction2, DurationRequest, ExportConfig, ExportIdentity, ExportOutcome, FrameId,
-    GenerateRequest, LengthUnit, MotionLimits, NumericLimits, Path, Point2, Rational, Segment,
-    TickScale, VerificationConfig, WorkBudget, check_pose_approximation, export_trajectory,
-    parameterize,
+    DifferentialDrive, Direction2, DriveDirection, DurationRequest, ExportConfig, ExportIdentity,
+    ExportOutcome, FrameId, GenerateRequest, LengthUnit, MotionLimits, NumericLimits, Path, Point2,
+    Rational, Segment, TickScale, VerificationConfig, WheelLimits, WorkBudget,
+    check_pose_approximation, export_trajectory, parameterize,
+    verify_differential_drive_trajectory,
 };
 
 fn q(numerator: i64, denominator: i64) -> Rational {
@@ -17,9 +18,17 @@ fn q(numerator: i64, denominator: i64) -> Rational {
     .expect("benchmark rational")
 }
 
-fn request(segments: usize) -> GenerateRequest {
+fn request(segments: usize, cubic: bool) -> GenerateRequest {
     let limits = NumericLimits::spec_default();
-    let path = Path::new(
+    let segment_count = segments;
+    let segments = if cubic {
+        vec![Segment::CubicBezier([
+            Point2::new(q(0, 1), q(0, 1)),
+            Point2::new(q(0, 1), q(1, 1)),
+            Point2::new(q(1, 1), q(1, 1)),
+            Point2::new(q(1, 1), q(0, 1)),
+        ])]
+    } else {
         (0..segments)
             .map(|index| {
                 let x = i64::try_from(index).expect("bounded index");
@@ -28,10 +37,9 @@ fn request(segments: usize) -> GenerateRequest {
                     Point2::new(q(x + 1, 1), q(0, 1)),
                 ])
             })
-            .collect(),
-        limits,
-    )
-    .expect("benchmark path");
+            .collect()
+    };
+    let path = Path::new(segments, limits).expect("benchmark path");
     GenerateRequest {
         path,
         heading: Direction2::new(q(1, 1), q(0, 1)).expect("benchmark heading"),
@@ -46,7 +54,7 @@ fn request(segments: usize) -> GenerateRequest {
             angular_jerk: q(2, 1),
         },
         duration: DurationRequest::ExactTicks {
-            ticks: u64::try_from(segments).expect("segment count") * 10,
+            ticks: u64::try_from(segment_count).expect("segment count") * 10,
         },
         verification: VerificationConfig { max_depth: 20 },
         numeric_limits: limits,
@@ -54,12 +62,13 @@ fn request(segments: usize) -> GenerateRequest {
 }
 
 fn main() {
-    for (name, segments, iterations) in [
-        ("line_1", 1, 1_000_u64),
-        ("line_10", 10, 300),
-        ("line_100", 100, 30),
+    for (name, segments, iterations, cubic) in [
+        ("line_1", 1, 1_000_u64, false),
+        ("line_10", 10, 300, false),
+        ("line_100", 100, 30, false),
+        ("cubic_1", 1, 300, true),
     ] {
-        let input = request(segments);
+        let input = request(segments, cubic);
         let mut latency_ns = Vec::with_capacity(iterations as usize);
         let mut certified = 0_u64;
         let mut unresolved = 0_u64;
@@ -103,6 +112,56 @@ fn main() {
         let mut export_piece_count = 0_usize;
         let mut export_certified = false;
         if let Some(source) = first_certified {
+            let mut differential_latency_ns = Vec::new();
+            let mut differential_certified = 0_u64;
+            let mut differential_rejected = 0_u64;
+            let mut differential_undetermined = 0_u64;
+            let differential_drive = DifferentialDrive::new(q(1, 2), q(1, 10))
+                .expect("benchmark differential-drive geometry");
+            let wheel_limits = WheelLimits {
+                left_speed: q(100, 1),
+                right_speed: q(100, 1),
+                left_acceleration: q(100, 1),
+                right_acceleration: q(100, 1),
+                left_jerk: q(1_000, 1),
+                right_jerk: q(1_000, 1),
+            };
+            let drive_trials = iterations.min(100);
+            for _ in 0..drive_trials {
+                let started = Instant::now();
+                match verify_differential_drive_trajectory(
+                    source.trajectory(),
+                    &input.limits,
+                    &differential_drive,
+                    DriveDirection::Forward,
+                    &wheel_limits,
+                    input.verification,
+                    NumericLimits::spec_default(),
+                    &mut WorkBudget::new(0, 100_000, 0, 0),
+                ) {
+                    tempo::DifferentialDriveVerifyOutcome::Certified { .. } => {
+                        differential_certified += 1;
+                    }
+                    tempo::DifferentialDriveVerifyOutcome::Rejected { .. } => {
+                        differential_rejected += 1;
+                    }
+                    tempo::DifferentialDriveVerifyOutcome::Undetermined { .. } => {
+                        differential_undetermined += 1;
+                    }
+                }
+                differential_latency_ns.push(started.elapsed().as_nanos());
+            }
+            differential_latency_ns.sort_unstable();
+            let drive_percentile = |percent: usize| {
+                differential_latency_ns[((differential_latency_ns.len() - 1) * percent) / 100]
+            };
+            println!(
+                "case={name}_differential_drive trials={drive_trials} certified={differential_certified} rejected={differential_rejected} unresolved={differential_undetermined} p50_ns={} p95_ns={} p99_ns={} max_ns={}",
+                drive_percentile(50),
+                drive_percentile(95),
+                drive_percentile(99),
+                differential_latency_ns.last().copied().unwrap_or(0),
+            );
             let sample_started = Instant::now();
             for index in 0..=100_i64 {
                 let at_ticks = q(index * i64::try_from(segments).unwrap_or(1) / 10, 10);
