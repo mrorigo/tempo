@@ -1,10 +1,11 @@
 use num_bigint::BigInt;
 use tempo::{
-    AxisLimits, AxisQuantity, BoundaryConditions, BoundaryState, CoordinateAxis, DerivativeTriplet,
-    DifferentialDrive, Direction2, ExportConfig, ExportFailure, ExportOutcome, HeadingLaw,
-    MotionLimits, NumericLimits, Path, Point2, Rational, Segment, SignedLimit, TickScale,
-    Trajectory, TranslationPhase, VerificationConfig, VerifyFailure, VerifyOutcome, WorkBudget,
-    export_trajectory, verify_trajectory, verify_trajectory_with_axis_limits,
+    AxisLimits, AxisQuantity, BoundaryConditions, BoundarySide, BoundaryState, CoordinateAxis,
+    DerivativeTriplet, DifferentialDrive, Direction2, ExportConfig, ExportFailure, ExportOutcome,
+    HeadingLaw, MotionLimits, NumericLimits, Path, Point2, Rational, Segment, SignedLimit,
+    TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyFailure, VerifyOutcome,
+    WorkBudget, export_trajectory, quintic_hermite_progress, verify_trajectory,
+    verify_trajectory_with_axis_limits,
 };
 
 fn limits() -> NumericLimits {
@@ -352,4 +353,83 @@ fn heading_law_that_crosses_zero_is_rejected() {
             reason: VerifyFailure::Structural(tempo::TrajectoryError::InvalidHeadingLaw)
         }
     ));
+}
+
+#[test]
+fn angular_acceleration_discontinuity_rejects_affine_heading_join() {
+    let path = Path::new(
+        vec![
+            Segment::Line([Point2::new(q(0, 1), q(0, 1)), Point2::new(q(1, 1), q(0, 1))]),
+            Segment::Line([Point2::new(q(1, 1), q(0, 1)), Point2::new(q(2, 1), q(0, 1))]),
+        ],
+        limits(),
+    )
+    .expect("two connected lines");
+    let zero = q(0, 1);
+    let rate = q(1, 4);
+    let left_progress = quintic_hermite_progress(&zero, &zero, &rate, &zero, limits())
+        .expect("left phase progress");
+    let right_progress = quintic_hermite_progress(&rate, &zero, &zero, &zero, limits())
+        .expect("right phase progress");
+    let candidate = Trajectory::new_with_heading_laws(
+        path,
+        Direction2::new(q(1, 1), q(-1, 1)).expect("reference heading"),
+        vec![
+            HeadingLaw {
+                start: Direction2::new(q(1, 1), q(-1, 1)).expect("left start heading"),
+                end: Direction2::new(q(1, 1), q(0, 1)).expect("join heading"),
+            },
+            HeadingLaw {
+                start: Direction2::new(q(1, 1), q(0, 1)).expect("join heading"),
+                end: Direction2::new(q(2, 1), q(1, 1)).expect("right end heading"),
+            },
+        ],
+        TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
+        vec![
+            TranslationPhase {
+                segment: 0,
+                progress: left_progress,
+                duration_ticks: q(1, 1),
+            },
+            TranslationPhase {
+                segment: 1,
+                progress: right_progress,
+                duration_ticks: q(1, 1),
+            },
+        ],
+    );
+    let left_join = candidate
+        .sample_with_side(&q(1, 1), BoundarySide::Left, limits())
+        .expect("left join state");
+    let right_join = candidate
+        .sample_with_side(&q(1, 1), BoundarySide::Right, limits())
+        .expect("right join state");
+    assert_eq!(left_join.angular_velocity, q(1, 4));
+    assert_eq!(right_join.angular_velocity, q(1, 4));
+    assert_eq!(left_join.angular_acceleration, q(0, 1));
+    assert_eq!(right_join.angular_acceleration, q(-1, 8));
+
+    let mut motion = motion_limits(2, 1, 1);
+    motion.linear_acceleration = q(1000, 1);
+    motion.linear_jerk = q(10_000, 1);
+    motion.angular_speed = q(10, 1);
+    motion.angular_acceleration = q(10, 1);
+    motion.angular_jerk = q(100, 1);
+    let mut budget = WorkBudget::new(0, 300_000, 0, 0);
+    let result = verify_trajectory(
+        &candidate,
+        &motion,
+        VerificationConfig { max_depth: 24 },
+        NumericLimits::spec_default(),
+        &mut budget,
+    );
+    assert!(
+        matches!(
+            result,
+            VerifyOutcome::Rejected {
+                reason: VerifyFailure::Structural(tempo::TrajectoryError::DiscontinuousJoin)
+            }
+        ),
+        "unexpected verifier result: {result:?}"
+    );
 }
