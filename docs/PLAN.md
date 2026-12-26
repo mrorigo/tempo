@@ -85,7 +85,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 4 — deterministic fly-through profiles
 
-**Status:** Partial. A deterministic line/cubic candidate solves exact tangent-speed and world-acceleration continuity at joins with compatible endpoint curvature; incompatible joins are rejected. Candidate-family selection, optional-stop fallback, and connected-block dilation are absent.
+**Status:** Partial. A deterministic line/cubic candidate solves exact tangent-speed and world-acceleration continuity at joins with compatible endpoint curvature; incompatible joins are rejected. Uniform whole-path integer dilation preserves joins; selected sub-block dilation, candidate-family selection, and optional-stop fallback are absent.
 
 **Scope**
 

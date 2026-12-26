@@ -3,7 +3,8 @@ use tempo::{
     BoundarySide, Direction2, DurationRequest, GenerateRequest, GenerationOutcome, MotionLimits,
     NumericLimits, Path, PathLocation, Point2, Rational, Segment, StopOutcome, StopRequest,
     TickScale, VerificationConfig, VerifyOutcome, WorkBudget, flythrough_candidate,
-    flythrough_line_candidate, parameterize, plan_stop, verify_trajectory,
+    flythrough_line_candidate, parameterize, plan_stop, uniformly_dilate_candidate,
+    verify_trajectory,
 };
 
 fn limits() -> NumericLimits {
@@ -203,9 +204,26 @@ fn cubic_join_solves_exact_tangent_and_acceleration_continuity() {
         matches!(result, VerifyOutcome::Certified { .. }),
         "{result:?}"
     );
+    let dilated = uniformly_dilate_candidate(&candidate, 2, limits()).expect("uniform dilation");
+    let dilated_left = dilated
+        .sample_with_side(&q(2, 1), BoundarySide::Left, limits())
+        .expect("dilated left join state");
+    let dilated_right = dilated
+        .sample_with_side(&q(2, 1), BoundarySide::Right, limits())
+        .expect("dilated right join state");
+    assert_eq!(dilated_left.velocity_x, q(1, 8));
+    assert_eq!(dilated_left.velocity_y, q(1, 4));
+    assert_eq!(dilated_left.acceleration_y, q(1, 32));
+    assert_eq!(dilated_left.velocity_x, dilated_right.velocity_x);
+    assert_eq!(dilated_left.acceleration_y, dilated_right.acceleration_y);
+    assert!(matches!(
+        uniformly_dilate_candidate(&candidate, 0, limits()),
+        Err(tempo::FlyThroughError::InvalidDilation)
+    ));
 }
 
 #[test]
+
 fn cubic_join_rejects_mismatched_endpoint_curvature() {
     let segments = vec![
         Segment::CubicBezier([

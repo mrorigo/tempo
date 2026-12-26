@@ -305,6 +305,46 @@ pub fn flythrough_candidate(
     Ok(Trajectory::new(path.clone(), heading, tick_scale, phases))
 }
 
+/// Uniformly dilates every phase duration in a connected trajectory by a
+/// positive integer factor.
+///
+/// Geometry, progress laws, phase order, and joins are preserved. Physical
+/// velocity, acceleration, and jerk scale by the inverse first, second, and
+/// third powers of the factor. The returned candidate is not certified; callers
+/// must run the verifier again under the dilated timing request.
+///
+/// # Errors
+///
+/// Returns [`FlyThroughError::InvalidDilation`] for factor zero, or an exact
+/// arithmetic error when a duration exceeds `limits`.
+pub fn uniformly_dilate_candidate(
+    candidate: &Trajectory,
+    factor: u64,
+    limits: NumericLimits,
+) -> Result<Trajectory, FlyThroughError> {
+    if factor == 0 {
+        return Err(FlyThroughError::InvalidDilation);
+    }
+    let factor = integer(factor, limits)?;
+    let phases = candidate
+        .phases()
+        .iter()
+        .map(|phase| {
+            Ok(TranslationPhase {
+                segment: phase.segment,
+                progress: phase.progress.clone(),
+                duration_ticks: phase.duration_ticks.checked_mul(&factor, limits)?,
+            })
+        })
+        .collect::<Result<Vec<_>, crate::ScalarError>>()?;
+    Ok(Trajectory::new(
+        candidate.path().clone(),
+        candidate.heading().clone(),
+        candidate.tick_scale().clone(),
+        phases,
+    ))
+}
+
 type ExactVector2 = (Rational, Rational);
 
 fn endpoint_kinematics(
@@ -326,6 +366,8 @@ fn endpoint_kinematics(
 pub enum FlyThroughError {
     /// One or more phase durations are zero or the duration count mismatches path.
     InvalidDurations,
+    /// Uniform dilation factor must be positive.
+    InvalidDilation,
     /// A non-stop boundary has incompatible tangent direction or curvature.
     IncompatibleJoin {
         /// Boundary index between adjacent segments.

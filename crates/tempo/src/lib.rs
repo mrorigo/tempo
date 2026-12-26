@@ -28,7 +28,7 @@ pub use length::{LengthBounds, LengthConfig, LengthError, SegmentLengthBounds, a
 pub use planner::{
     DurationRequest, FlyThroughError, GenerateRequest, GenerationFailure, GenerationOutcome,
     StopFailure, StopOutcome, StopRequest, flythrough_candidate, flythrough_line_candidate,
-    parameterize, plan_stop, quintic_hermite_progress,
+    parameterize, plan_stop, quintic_hermite_progress, uniformly_dilate_candidate,
 };
 pub use polynomial::{BernsteinPolynomial, PolyError, Polynomial, StructureLimits};
 pub use scalar::{NumericLimits, Rational, ScalarError};
