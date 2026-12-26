@@ -63,6 +63,9 @@ fn quintic_line_state_sampling_is_exact() {
     assert_eq!(state.velocity_x, q(15, 8));
     assert_eq!(state.acceleration_x, q(0, 1));
     assert_eq!(state.jerk_x, q(-3, 10));
+    assert_eq!(state.angular_velocity, q(0, 1));
+    assert_eq!(state.angular_acceleration, q(0, 1));
+    assert_eq!(state.angular_jerk, q(0, 1));
 }
 
 #[test]
@@ -76,7 +79,12 @@ fn verifier_certifies_a_continuous_quintic_line_profile() {
         limits(),
         &mut budget,
     );
-    assert!(matches!(result, VerifyOutcome::Certified { .. }));
+    let VerifyOutcome::Certified { bounds, .. } = result else {
+        panic!("constant-heading trajectory should certify")
+    };
+    assert_eq!(bounds[0].angular_speed_squared, q(0, 1));
+    assert_eq!(bounds[0].angular_acceleration_squared, q(0, 1));
+    assert_eq!(bounds[0].angular_jerk_squared, q(0, 1));
 }
 
 #[test]

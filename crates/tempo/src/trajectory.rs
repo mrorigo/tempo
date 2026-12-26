@@ -218,6 +218,7 @@ impl Trajectory {
         let local = at_ticks.checked_sub(&start, limits)?;
         let x = local.checked_div(&phase.duration_ticks, limits)?;
         let polynomials = phase_polynomials(&self.path, phase, &self.tick_scale, limits)?;
+        let angular_zero = Rational::zero(limits)?;
         Ok(StateAt {
             at_ticks: at_ticks.clone(),
             phase_index,
@@ -233,6 +234,9 @@ impl Trajectory {
             acceleration_y: polynomials.acceleration_y.evaluate(&x, limits)?,
             jerk_x: polynomials.jerk_x.evaluate(&x, limits)?,
             jerk_y: polynomials.jerk_y.evaluate(&x, limits)?,
+            angular_velocity: angular_zero.clone(),
+            angular_acceleration: angular_zero.clone(),
+            angular_jerk: angular_zero,
             heading: self.heading.clone(),
         })
     }
@@ -263,6 +267,12 @@ pub struct StateAt {
     pub jerk_x: Rational,
     /// y jerk in length units per second cubed.
     pub jerk_y: Rational,
+    /// Angular velocity, exactly zero for the supported constant-heading model.
+    pub angular_velocity: Rational,
+    /// Angular acceleration, exactly zero for the supported constant-heading model.
+    pub angular_acceleration: Rational,
+    /// Angular jerk, exactly zero for the supported constant-heading model.
+    pub angular_jerk: Rational,
     /// Constant rational heading direction.
     pub heading: Direction2,
 }
@@ -369,6 +379,12 @@ pub struct PhaseBounds {
     pub acceleration_squared: Rational,
     /// Upper bound for linear jerk squared.
     pub jerk_squared: Rational,
+    /// Exact upper bound for angular speed squared.
+    pub angular_speed_squared: Rational,
+    /// Exact upper bound for angular acceleration squared.
+    pub angular_acceleration_squared: Rational,
+    /// Exact upper bound for angular jerk squared.
+    pub angular_jerk_squared: Rational,
 }
 
 /// Exact candidate verification failures.
@@ -746,6 +762,9 @@ fn verify_inner(
             speed_squared: speed_bound,
             acceleration_squared: acceleration_bound,
             jerk_squared: jerk_bound,
+            angular_speed_squared: zero.clone(),
+            angular_acceleration_squared: zero.clone(),
+            angular_jerk_squared: zero.clone(),
         });
         verified_phases.push(polynomials);
     }
