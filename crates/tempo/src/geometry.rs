@@ -6,7 +6,7 @@ use num_traits::Signed;
 
 use crate::{
     BernsteinPolynomial, BudgetKind, NumericLimits, PolyError, Polynomial, Rational, ScalarError,
-    WorkBudget, WorkError,
+    StructureLimits, WorkBudget, WorkError,
 };
 
 /// A point in a declared right-handed planar coordinate frame.
@@ -226,10 +226,40 @@ impl Path {
     /// Returns a path structural error if the path is empty, disconnected, or
     /// contains a constant segment.
     pub fn new(segments: Vec<Segment>, limits: NumericLimits) -> Result<Self, GeometryError> {
+        Self::new_bounded(segments, limits, StructureLimits::spec_default())
+    }
+
+    /// Validates and stores a path under caller-configured structural limits.
+    ///
+    /// This checks the segment count and the fixed control count of each
+    /// supported line/cubic segment before polynomial validation begins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GeometryError::PathLimitExceeded`] or
+    /// [`GeometryError::PolynomialLimitExceeded`] when configured structural
+    /// bounds are exceeded, or a path/numeric error for invalid geometry.
+    pub fn new_bounded(
+        segments: Vec<Segment>,
+        limits: NumericLimits,
+        structure_limits: StructureLimits,
+    ) -> Result<Self, GeometryError> {
         if segments.is_empty() {
             return Err(GeometryError::EmptyPath);
         }
+        if segments.len() > structure_limits.max_path_segments {
+            return Err(GeometryError::PathLimitExceeded {
+                supplied: segments.len(),
+                maximum: structure_limits.max_path_segments,
+            });
+        }
         for segment in &segments {
+            if segment.controls().len() > structure_limits.max_polynomial_coefficients {
+                return Err(GeometryError::PolynomialLimitExceeded {
+                    supplied: segment.controls().len(),
+                    maximum: structure_limits.max_polynomial_coefficients,
+                });
+            }
             if segment.start() == segment.end()
                 && segment
                     .controls()
@@ -319,6 +349,20 @@ pub enum RegularityProof {
 pub enum GeometryError {
     /// A path has no segments.
     EmptyPath,
+    /// A path exceeds its configured segment count.
+    PathLimitExceeded {
+        /// Number of supplied path segments.
+        supplied: usize,
+        /// Configured maximum segment count.
+        maximum: usize,
+    },
+    /// A segment exceeds its configured control/coefficient count.
+    PolynomialLimitExceeded {
+        /// Number of supplied control points.
+        supplied: usize,
+        /// Configured maximum control count.
+        maximum: usize,
+    },
     /// A path has adjacent segments with unequal endpoints.
     DiscontinuousPath,
     /// A path segment is constant and cannot represent movement.

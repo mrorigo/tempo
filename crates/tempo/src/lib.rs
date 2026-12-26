@@ -30,7 +30,7 @@ pub use planner::{
     StopFailure, StopOutcome, StopRequest, flythrough_candidate, flythrough_line_candidate,
     parameterize, plan_stop, quintic_hermite_progress,
 };
-pub use polynomial::{BernsteinPolynomial, PolyError, Polynomial};
+pub use polynomial::{BernsteinPolynomial, PolyError, Polynomial, StructureLimits};
 pub use scalar::{NumericLimits, Rational, ScalarError};
 pub use template::{CanonicalNodePose, EdgeTemplate, ProfileId, TemplateError};
 pub use trajectory::{

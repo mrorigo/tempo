@@ -31,7 +31,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 1 — polynomial and spatial geometry
 
-**Status:** Implemented core slice. Exact polynomial conversion/restriction, intervals, square-root brackets, line/cubic paths, endpoint deflation, and bounded arc-length enclosures are present. Irrational interior cusp detection may remain `UnknownRegularity`; static curvature checks and caller-configurable polynomial/path count limits are not implemented.
+**Status:** Implemented core slice. Exact polynomial conversion/restriction, intervals, square-root brackets, line/cubic paths, endpoint deflation, and bounded arc-length enclosures are present. Caller-configurable coefficient and path-segment limits are available through bounded constructors; default path construction also applies structural caps. Irrational interior cusp detection may remain `UnknownRegularity`, and static curvature checks are not implemented.
 
 **Scope**
 

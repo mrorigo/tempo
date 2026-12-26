@@ -1,7 +1,7 @@
 use num_bigint::BigInt;
 use tempo::{
-    LengthConfig, NumericLimits, Path, Point2, Polynomial, Rational, RationalInterval,
-    RegularityProof, Segment, WorkBudget, arc_length_bounds,
+    BernsteinPolynomial, LengthConfig, NumericLimits, Path, Point2, Polynomial, Rational,
+    RationalInterval, RegularityProof, Segment, StructureLimits, WorkBudget, arc_length_bounds,
 };
 
 fn limits() -> NumericLimits {
@@ -164,6 +164,58 @@ fn path_constructor_rejects_empty_disconnected_and_constant_paths() {
         .is_err()
     );
     assert!(Path::new(vec![Segment::Line([point(1, 1), point(1, 1)])], limits()).is_err());
+}
+
+#[test]
+fn caller_structural_limits_bound_polynomial_and_path_shapes() {
+    let structure = StructureLimits {
+        max_polynomial_coefficients: 2,
+        max_path_segments: 1,
+    };
+    assert!(matches!(
+        Polynomial::new_bounded(vec![rational(0, 1); 3], structure),
+        Err(tempo::PolyError::CoefficientLimitExceeded {
+            supplied: 3,
+            maximum: 2
+        })
+    ));
+    assert!(matches!(
+        BernsteinPolynomial::new_bounded(vec![rational(0, 1); 3], structure),
+        Err(tempo::PolyError::CoefficientLimitExceeded {
+            supplied: 3,
+            maximum: 2
+        })
+    ));
+    assert!(matches!(
+        Path::new_bounded(
+            vec![
+                Segment::Line([point(0, 0), point(1, 0)]),
+                Segment::Line([point(1, 0), point(2, 0)]),
+            ],
+            limits(),
+            structure,
+        ),
+        Err(tempo::GeometryError::PathLimitExceeded {
+            supplied: 2,
+            maximum: 1
+        })
+    ));
+    assert!(matches!(
+        Path::new_bounded(
+            vec![Segment::CubicBezier([
+                point(0, 0),
+                point(1, 0),
+                point(2, 0),
+                point(3, 0),
+            ])],
+            limits(),
+            structure,
+        ),
+        Err(tempo::GeometryError::PolynomialLimitExceeded {
+            supplied: 4,
+            maximum: 2
+        })
+    ));
 }
 
 #[test]

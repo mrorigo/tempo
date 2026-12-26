@@ -5,6 +5,26 @@ use num_bigint::BigInt;
 
 use crate::{NumericLimits, Rational, ScalarError};
 
+/// Caller-controlled limits for polynomial coefficients and path segments.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StructureLimits {
+    /// Maximum number of coefficients in a power or Bernstein representation.
+    pub max_polynomial_coefficients: usize,
+    /// Maximum number of ordered segments in a path.
+    pub max_path_segments: usize,
+}
+
+impl StructureLimits {
+    /// Returns conservative structural limits for the initial implementation.
+    #[must_use]
+    pub const fn spec_default() -> Self {
+        Self {
+            max_polynomial_coefficients: 1024,
+            max_path_segments: 4096,
+        }
+    }
+}
+
 /// A univariate polynomial in ascending power-basis coefficient order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Polynomial {
@@ -25,6 +45,28 @@ impl Polynomial {
             coefficients.pop();
         }
         Self { coefficients }
+    }
+
+    /// Creates a power-basis polynomial after checking its input coefficient count.
+    ///
+    /// The count is checked before trailing zero coefficients are removed, so a
+    /// caller cannot bypass the input allocation bound with a padded vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PolyError::CoefficientLimitExceeded`] when the supplied vector
+    /// is larger than the caller's configured bound.
+    pub fn new_bounded(
+        coefficients: Vec<Rational>,
+        structure_limits: StructureLimits,
+    ) -> Result<Self, PolyError> {
+        if coefficients.len() > structure_limits.max_polynomial_coefficients {
+            return Err(PolyError::CoefficientLimitExceeded {
+                supplied: coefficients.len(),
+                maximum: structure_limits.max_polynomial_coefficients,
+            });
+        }
+        Ok(Self::new(coefficients))
     }
 
     /// Returns the polynomial degree, or `None` for the zero polynomial.
@@ -221,6 +263,25 @@ impl BernsteinPolynomial {
         Self { controls }
     }
 
+    /// Creates a Bernstein polynomial after checking its control count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PolyError::CoefficientLimitExceeded`] when the supplied vector
+    /// is larger than the caller's configured bound.
+    pub fn new_bounded(
+        controls: Vec<Rational>,
+        structure_limits: StructureLimits,
+    ) -> Result<Self, PolyError> {
+        if controls.len() > structure_limits.max_polynomial_coefficients {
+            return Err(PolyError::CoefficientLimitExceeded {
+                supplied: controls.len(),
+                maximum: structure_limits.max_polynomial_coefficients,
+            });
+        }
+        Ok(Self::new(controls))
+    }
+
     /// Returns the control coefficients.
     #[must_use]
     pub fn controls(&self) -> &[Rational] {
@@ -389,6 +450,13 @@ impl BernsteinPolynomial {
 /// Errors produced by exact polynomial operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PolyError {
+    /// A polynomial representation exceeds its configured coefficient count.
+    CoefficientLimitExceeded {
+        /// Number of supplied coefficients or controls.
+        supplied: usize,
+        /// Configured maximum number of coefficients or controls.
+        maximum: usize,
+    },
     /// A polynomial was requested at a degree below its actual degree.
     DegreeTooSmall,
     /// A Bernstein parameter lies outside `[0, 1]`.

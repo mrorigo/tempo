@@ -20,10 +20,14 @@ degree-elevation, de Casteljau evaluation, splitting, and restriction use exact
 rational operations. A Bernstein polynomial's range is enclosed by the minimum
 and maximum of its control coefficients; subdivision can tighten that hull.
 
-The polynomial API does not silently cap degree. Callers must bound degree and
-coefficient count as part of request validation and work-budget policy. A
-future public request type will carry those limits before accepting untrusted
-polynomial data.
+`StructureLimits` provides caller-configurable maximum coefficient/control
+counts and path-segment counts. `Polynomial::new_bounded` and
+`BernsteinPolynomial::new_bounded` check the supplied representation size before
+normalization. `Path::new_bounded` checks both segment count and the fixed
+control count of each segment. `Path::new` uses the documented default limits.
+The compatibility `Polynomial::new` and `BernsteinPolynomial::new` constructors
+remain unbounded; parsers accepting untrusted polynomial vectors should use the
+bounded variants.
 
 ## Intervals and square roots
 
