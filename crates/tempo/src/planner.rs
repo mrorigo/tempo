@@ -345,6 +345,79 @@ pub fn uniformly_dilate_candidate(
     ))
 }
 
+/// Dilates one contiguous certified phase block whose two boundaries are at rest.
+///
+/// Every selected phase receives the same positive integer factor. The function
+/// rejects a block that begins or ends at a non-rest state, since that would
+/// break continuity with an adjacent phase left at its original duration. The
+/// returned trajectory is a candidate and must be independently re-verified.
+///
+/// # Errors
+///
+/// Returns [`FlyThroughError::InvalidPhaseBlock`] for invalid indices,
+/// [`FlyThroughError::InvalidDilation`] for factor zero, or
+/// [`FlyThroughError::NonRestDilationBoundary`] when either block boundary is
+/// moving. Arithmetic and sampling failures are returned as typed errors.
+pub fn dilate_rest_phase_block(
+    certified: &CertifiedTrajectory,
+    first_phase: usize,
+    last_phase: usize,
+    factor: u64,
+    limits: NumericLimits,
+) -> Result<Trajectory, FlyThroughError> {
+    let source = certified.trajectory();
+    if first_phase > last_phase || last_phase >= source.phases().len() {
+        return Err(FlyThroughError::InvalidPhaseBlock);
+    }
+    if factor == 0 {
+        return Err(FlyThroughError::InvalidDilation);
+    }
+    let mut block_start = Rational::zero(limits)?;
+    for phase in &source.phases()[..first_phase] {
+        block_start = block_start.checked_add(&phase.duration_ticks, limits)?;
+    }
+    let mut block_end = block_start.clone();
+    for phase in &source.phases()[first_phase..=last_phase] {
+        block_end = block_end.checked_add(&phase.duration_ticks, limits)?;
+    }
+    let start_state = source.sample(&block_start, limits)?;
+    let end_state = source.sample(&block_end, limits)?;
+    if !state_at_rest(&start_state) || !state_at_rest(&end_state) {
+        return Err(FlyThroughError::NonRestDilationBoundary);
+    }
+    let factor = integer(factor, limits)?;
+    let phases = source
+        .phases()
+        .iter()
+        .enumerate()
+        .map(|(index, phase)| {
+            let duration_ticks = if (first_phase..=last_phase).contains(&index) {
+                phase.duration_ticks.checked_mul(&factor, limits)?
+            } else {
+                phase.duration_ticks.clone()
+            };
+            Ok(TranslationPhase {
+                segment: phase.segment,
+                progress: phase.progress.clone(),
+                duration_ticks,
+            })
+        })
+        .collect::<Result<Vec<_>, crate::ScalarError>>()?;
+    Ok(Trajectory::new(
+        source.path().clone(),
+        source.heading().clone(),
+        source.tick_scale().clone(),
+        phases,
+    ))
+}
+
+fn state_at_rest(state: &crate::StateAt) -> bool {
+    state.velocity_x.is_zero()
+        && state.velocity_y.is_zero()
+        && state.acceleration_x.is_zero()
+        && state.acceleration_y.is_zero()
+}
+
 type ExactVector2 = (Rational, Rational);
 
 fn endpoint_kinematics(
@@ -368,6 +441,12 @@ pub enum FlyThroughError {
     InvalidDurations,
     /// Uniform dilation factor must be positive.
     InvalidDilation,
+    /// The requested inclusive phase range is invalid.
+    InvalidPhaseBlock,
+    /// A selected block boundary is not exactly at rest.
+    NonRestDilationBoundary,
+    /// Exact trajectory sampling failed while checking a block boundary.
+    Trajectory(crate::TrajectoryError),
     /// A non-stop boundary has incompatible tangent direction or curvature.
     IncompatibleJoin {
         /// Boundary index between adjacent segments.
@@ -704,6 +783,12 @@ impl From<crate::GeometryError> for FlyThroughError {
 impl From<crate::PolyError> for FlyThroughError {
     fn from(value: crate::PolyError) -> Self {
         Self::Polynomial(value)
+    }
+}
+
+impl From<crate::TrajectoryError> for FlyThroughError {
+    fn from(value: crate::TrajectoryError) -> Self {
+        Self::Trajectory(value)
     }
 }
 

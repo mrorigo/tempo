@@ -20,8 +20,10 @@ limited cubic/chart interchange. The CLI accepts version 1 JSON requests for the
 The baseline generator uses one rest-to-rest quintic per original segment and
 stops at every segment boundary. A deterministic line/cubic fly-through constructor is available separately. It
 requires compatible tangent direction and endpoint curvature, and still requires
-independent verification. `uniformly_dilate_candidate` applies one positive integer
-factor to every phase duration and requires re-verification afterward.
+independent verification. `uniformly_dilate_candidate` applies one positive integer factor to every phase
+duration. `dilate_rest_phase_block` can scale a selected contiguous block only
+when both boundaries are exactly at rest. Both return candidates that require
+re-verification.
 
 ## Limits
 

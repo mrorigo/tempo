@@ -2,9 +2,9 @@ use num_bigint::BigInt;
 use tempo::{
     BoundarySide, Direction2, DurationRequest, GenerateRequest, GenerationOutcome, MotionLimits,
     NumericLimits, Path, PathLocation, Point2, Rational, Segment, StopOutcome, StopRequest,
-    TickScale, VerificationConfig, VerifyOutcome, WorkBudget, flythrough_candidate,
-    flythrough_line_candidate, parameterize, plan_stop, uniformly_dilate_candidate,
-    verify_trajectory,
+    TickScale, VerificationConfig, VerifyOutcome, WorkBudget, dilate_rest_phase_block,
+    flythrough_candidate, flythrough_line_candidate, parameterize, plan_stop,
+    uniformly_dilate_candidate, verify_trajectory,
 };
 
 fn limits() -> NumericLimits {
@@ -200,11 +200,19 @@ fn cubic_join_solves_exact_tangent_and_acceleration_continuity() {
         limits(),
         &mut budget,
     );
-    assert!(
-        matches!(result, VerifyOutcome::Certified { .. }),
-        "{result:?}"
-    );
-    let dilated = uniformly_dilate_candidate(&candidate, 2, limits()).expect("uniform dilation");
+    let VerifyOutcome::Certified {
+        trajectory: certified,
+        ..
+    } = result
+    else {
+        panic!("cubic fly-through candidate should certify: {result:?}")
+    };
+    assert!(matches!(
+        dilate_rest_phase_block(&certified, 0, 0, 2, limits()),
+        Err(tempo::FlyThroughError::NonRestDilationBoundary)
+    ));
+    let dilated = dilate_rest_phase_block(&certified, 0, 1, 2, limits())
+        .expect("whole rest-to-rest path is a valid block");
     let dilated_left = dilated
         .sample_with_side(&q(2, 1), BoundarySide::Left, limits())
         .expect("dilated left join state");
@@ -245,6 +253,46 @@ fn cubic_join_rejects_mismatched_endpoint_curvature() {
     assert!(matches!(
         flythrough_candidate(&path, heading, scale, &[1, 1], limits()),
         Err(tempo::FlyThroughError::IncompatibleJoin { boundary: 0 })
+    ));
+}
+
+#[test]
+fn rest_phase_block_dilation_preserves_unscaled_neighbor_join() {
+    let mut request = request(DurationRequest::ExactTicks { ticks: 20 });
+    request.path = Path::new(
+        vec![
+            Segment::Line([Point2::new(q(0, 1), q(0, 1)), Point2::new(q(1, 1), q(0, 1))]),
+            Segment::Line([Point2::new(q(1, 1), q(0, 1)), Point2::new(q(2, 1), q(0, 1))]),
+        ],
+        limits(),
+    )
+    .expect("two segment path");
+    request.limits = MotionLimits {
+        linear_speed: q(2, 1),
+        linear_acceleration: q(1, 1),
+        linear_jerk: q(1, 1),
+        angular_speed: q(1, 1),
+        angular_acceleration: q(1, 1),
+        angular_jerk: q(1, 1),
+    };
+    let mut budget = WorkBudget::new(0, 100_000, 0, 10);
+    let GenerationOutcome::Certified { trajectory, .. } = parameterize(&request, &mut budget)
+    else {
+        panic!("rest-to-rest baseline should certify")
+    };
+    let dilated = dilate_rest_phase_block(&trajectory, 0, 0, 2, limits())
+        .expect("rest-bounded block should dilate");
+    assert_eq!(dilated.phases()[0].duration_ticks, q(20, 1));
+    assert_eq!(dilated.phases()[1].duration_ticks, q(10, 1));
+    let join = dilated
+        .sample(&q(20, 1), limits())
+        .expect("shared rest join");
+    assert_eq!(join.position.x, q(1, 1));
+    assert_eq!(join.velocity_x, q(0, 1));
+    assert_eq!(join.acceleration_x, q(0, 1));
+    assert!(matches!(
+        dilate_rest_phase_block(&trajectory, 0, 1, 0, limits()),
+        Err(tempo::FlyThroughError::InvalidDilation)
     ));
 }
 
