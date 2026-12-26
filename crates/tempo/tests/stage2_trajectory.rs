@@ -1,12 +1,17 @@
 use num_bigint::BigInt;
 use tempo::{
-    Direction2, MotionLimits, NumericLimits, Path, Point2, Rational, Segment, TickScale,
+    AxisLimits, AxisQuantity, BoundaryConditions, BoundaryState, CoordinateAxis, Direction2,
+    MotionLimits, NumericLimits, Path, Point2, Rational, Segment, SignedLimit, TickScale,
     Trajectory, TranslationPhase, VerificationConfig, VerifyFailure, VerifyOutcome, WorkBudget,
-    verify_trajectory,
+    verify_trajectory, verify_trajectory_with_axis_limits,
 };
 
 fn limits() -> NumericLimits {
     NumericLimits::spec_default()
+}
+
+fn signed(lower: i64, upper: i64) -> SignedLimit {
+    SignedLimit::new(q(lower, 1), q(upper, 1), limits()).expect("valid signed interval")
 }
 
 fn q(numerator: i64, denominator: i64) -> Rational {
@@ -106,5 +111,78 @@ fn verifier_returns_exact_speed_violation_witness() {
                 ..
             }
         }
+    ));
+}
+
+#[test]
+fn verifier_certifies_signed_axis_limits_and_returns_exact_violation_witness() {
+    let candidate = trajectory(10, 10);
+    let zero = q(0, 1);
+    let boundaries = BoundaryConditions {
+        start: BoundaryState {
+            velocity_x: zero.clone(),
+            velocity_y: zero.clone(),
+            acceleration_x: zero.clone(),
+            acceleration_y: zero.clone(),
+        },
+        end: BoundaryState {
+            velocity_x: zero.clone(),
+            velocity_y: zero.clone(),
+            acceleration_x: zero.clone(),
+            acceleration_y: zero,
+        },
+    };
+    let axis_limits = AxisLimits {
+        velocity_x: signed(0, 2),
+        velocity_y: signed(0, 0),
+        acceleration_x: signed(-1, 1),
+        acceleration_y: signed(0, 0),
+        jerk_x: signed(-1, 1),
+        jerk_y: signed(0, 0),
+    };
+    let mut budget = WorkBudget::new(0, 100_000, 0, 0);
+    let result = verify_trajectory_with_axis_limits(
+        &candidate,
+        &motion_limits(2, 1, 1),
+        &axis_limits,
+        &boundaries,
+        VerificationConfig { max_depth: 20 },
+        limits(),
+        &mut budget,
+    );
+    assert!(
+        matches!(result, VerifyOutcome::Certified { .. }),
+        "{result:?}"
+    );
+
+    let too_slow = AxisLimits {
+        velocity_x: signed(0, 1),
+        velocity_y: signed(0, 0),
+        acceleration_x: signed(-1, 1),
+        acceleration_y: signed(0, 0),
+        jerk_x: signed(-1, 1),
+        jerk_y: signed(0, 0),
+    };
+    let mut budget = WorkBudget::new(0, 100_000, 0, 0);
+    let result = verify_trajectory_with_axis_limits(
+        &candidate,
+        &motion_limits(2, 1, 1),
+        &too_slow,
+        &boundaries,
+        VerificationConfig { max_depth: 20 },
+        limits(),
+        &mut budget,
+    );
+    assert!(matches!(
+        result,
+        VerifyOutcome::Rejected {
+            reason: VerifyFailure::AxisLimitViolation {
+                axis: CoordinateAxis::X,
+                quantity: AxisQuantity::Velocity,
+                at,
+                value,
+                ..
+            }
+        } if at == q(1, 2) && value == q(15, 8)
     ));
 }

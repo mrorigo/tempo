@@ -73,6 +73,82 @@ impl MotionLimits {
     }
 }
 
+/// A closed signed rational interval that includes zero.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SignedLimit {
+    lower: Rational,
+    upper: Rational,
+}
+
+impl SignedLimit {
+    /// Creates a finite signed limit interval containing zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrajectoryError::InvalidSignedLimit`] when the interval is
+    /// reversed or does not contain zero.
+    pub fn new(
+        lower: Rational,
+        upper: Rational,
+        limits: NumericLimits,
+    ) -> Result<Self, TrajectoryError> {
+        let zero = Rational::zero(limits)?;
+        if lower > upper || lower > zero || upper < zero {
+            return Err(TrajectoryError::InvalidSignedLimit);
+        }
+        Ok(Self { lower, upper })
+    }
+
+    /// Returns the inclusive lower bound.
+    #[must_use]
+    pub const fn lower(&self) -> &Rational {
+        &self.lower
+    }
+
+    /// Returns the inclusive upper bound.
+    #[must_use]
+    pub const fn upper(&self) -> &Rational {
+        &self.upper
+    }
+}
+
+/// Signed world-axis velocity, acceleration, and jerk limits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AxisLimits {
+    /// Signed x velocity limit.
+    pub velocity_x: SignedLimit,
+    /// Signed y velocity limit.
+    pub velocity_y: SignedLimit,
+    /// Signed x acceleration limit.
+    pub acceleration_x: SignedLimit,
+    /// Signed y acceleration limit.
+    pub acceleration_y: SignedLimit,
+    /// Signed x jerk limit.
+    pub jerk_x: SignedLimit,
+    /// Signed y jerk limit.
+    pub jerk_y: SignedLimit,
+}
+
+/// Cartesian axis named by an exact signed-limit witness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoordinateAxis {
+    /// World-frame x coordinate.
+    X,
+    /// World-frame y coordinate.
+    Y,
+}
+
+/// Derivative order named by an exact signed-limit witness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AxisQuantity {
+    /// Linear velocity component.
+    Velocity,
+    /// Linear acceleration component.
+    Acceleration,
+    /// Linear jerk component.
+    Jerk,
+}
+
 /// A translation phase over one full original path segment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TranslationPhase {
@@ -345,6 +421,7 @@ impl CertifiedTrajectory {
 }
 
 /// A continuous-domain verification result.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VerifyOutcome {
     /// Every supported requested quantity was proven within limits.
@@ -409,6 +486,23 @@ pub enum VerifyFailure {
         /// Exact squared magnitude limit.
         limit_squared: Rational,
     },
+    /// A rational-time witness exceeded a signed world-axis interval.
+    AxisLimitViolation {
+        /// Phase containing the witness.
+        phase: usize,
+        /// World-frame axis being checked.
+        axis: CoordinateAxis,
+        /// Derivative order being checked.
+        quantity: AxisQuantity,
+        /// Rational normalized phase time.
+        at: Rational,
+        /// Exact signed component at the witness.
+        value: Rational,
+        /// Inclusive lower limit.
+        lower: Rational,
+        /// Inclusive upper limit.
+        upper: Rational,
+    },
     /// Path geometry contains an unsupported interior cusp.
     UnsupportedInteriorCusp {
         /// Phase containing the cusp.
@@ -449,6 +543,8 @@ pub enum TrajectoryError {
     ZeroDirection,
     /// A mandatory positive magnitude limit is zero or negative.
     NonPositiveLimit,
+    /// A signed interval is reversed or does not contain zero.
+    InvalidSignedLimit,
     /// A requested sample lies outside `[0, duration]`.
     TimeOutOfRange,
     /// Phase duration is zero or negative.
@@ -552,6 +648,188 @@ pub fn verify_trajectory_with_boundaries(
             work: budget.usage(),
         },
     }
+}
+
+/// Verifies continuous signed world-axis limits in addition to magnitude limits.
+///
+/// Each component is enclosed over the full phase interval by Bernstein
+/// subdivision. A returned `Certified` result has passed both verifiers.
+pub fn verify_trajectory_with_axis_limits(
+    candidate: &Trajectory,
+    motion_limits: &MotionLimits,
+    axis_limits: &AxisLimits,
+    boundaries: &BoundaryConditions,
+    config: VerificationConfig,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> VerifyOutcome {
+    let verified = verify_trajectory_with_boundaries(
+        candidate,
+        motion_limits,
+        boundaries,
+        config,
+        limits,
+        budget,
+    );
+    let VerifyOutcome::Certified { trajectory, bounds } = verified else {
+        return verified;
+    };
+    for (phase_index, phase) in candidate.phases.iter().enumerate() {
+        let polynomials =
+            match phase_polynomials(&candidate.path, phase, &candidate.tick_scale, limits) {
+                Ok(value) => value,
+                Err(_) => {
+                    return VerifyOutcome::Undetermined {
+                        reason: UnknownReason::NumericLimit,
+                        work: budget.usage(),
+                    };
+                }
+            };
+        let checks = [
+            (
+                CoordinateAxis::X,
+                AxisQuantity::Velocity,
+                &polynomials.velocity_x,
+                &axis_limits.velocity_x,
+            ),
+            (
+                CoordinateAxis::Y,
+                AxisQuantity::Velocity,
+                &polynomials.velocity_y,
+                &axis_limits.velocity_y,
+            ),
+            (
+                CoordinateAxis::X,
+                AxisQuantity::Acceleration,
+                &polynomials.acceleration_x,
+                &axis_limits.acceleration_x,
+            ),
+            (
+                CoordinateAxis::Y,
+                AxisQuantity::Acceleration,
+                &polynomials.acceleration_y,
+                &axis_limits.acceleration_y,
+            ),
+            (
+                CoordinateAxis::X,
+                AxisQuantity::Jerk,
+                &polynomials.jerk_x,
+                &axis_limits.jerk_x,
+            ),
+            (
+                CoordinateAxis::Y,
+                AxisQuantity::Jerk,
+                &polynomials.jerk_y,
+                &axis_limits.jerk_y,
+            ),
+        ];
+        for (axis, quantity, polynomial, limit) in checks {
+            let bernstein = match polynomial.to_bernstein(polynomial.degree().unwrap_or(0), limits)
+            {
+                Ok(value) => value,
+                Err(_) => {
+                    return VerifyOutcome::Undetermined {
+                        reason: UnknownReason::NumericLimit,
+                        work: budget.usage(),
+                    };
+                }
+            };
+            if let Err(error) = prove_signed_axis_cell(
+                &bernstein,
+                limit,
+                phase_index,
+                axis,
+                quantity,
+                0,
+                config.max_depth,
+                limits,
+                budget,
+            ) {
+                return match error {
+                    VerifyError::Rejected(reason) => VerifyOutcome::Rejected { reason },
+                    VerifyError::Unknown(reason) => VerifyOutcome::Undetermined {
+                        reason,
+                        work: budget.usage(),
+                    },
+                };
+            }
+        }
+    }
+    VerifyOutcome::Certified { trajectory, bounds }
+}
+
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+fn prove_signed_axis_cell(
+    polynomial: &BernsteinPolynomial,
+    limit: &SignedLimit,
+    phase: usize,
+    axis: CoordinateAxis,
+    quantity: AxisQuantity,
+    depth: u32,
+    max_depth: u32,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> Result<(), VerifyError> {
+    budget
+        .charge(BudgetKind::Subdivision)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::BudgetExhausted))?;
+    let lower = polynomial
+        .controls()
+        .iter()
+        .min()
+        .ok_or(VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let upper = polynomial
+        .controls()
+        .iter()
+        .max()
+        .ok_or(VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    if lower >= limit.lower() && upper <= limit.upper() {
+        return Ok(());
+    }
+    let midpoint = Rational::new(BigInt::from(1), BigInt::from(2), limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let witness = polynomial
+        .evaluate(&midpoint, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    if witness < *limit.lower() || witness > *limit.upper() {
+        return Err(VerifyError::Rejected(VerifyFailure::AxisLimitViolation {
+            phase,
+            axis,
+            quantity,
+            at: midpoint,
+            value: witness,
+            lower: limit.lower().clone(),
+            upper: limit.upper().clone(),
+        }));
+    }
+    if depth >= max_depth {
+        return Err(VerifyError::Unknown(UnknownReason::RefinementLimit));
+    }
+    let (left, right) = polynomial
+        .split(&midpoint, limits)
+        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    prove_signed_axis_cell(
+        &left,
+        limit,
+        phase,
+        axis,
+        quantity,
+        depth + 1,
+        max_depth,
+        limits,
+        budget,
+    )?;
+    prove_signed_axis_cell(
+        &right,
+        limit,
+        phase,
+        axis,
+        quantity,
+        depth + 1,
+        max_depth,
+        limits,
+        budget,
+    )
 }
 
 pub(crate) struct PhasePolynomials {

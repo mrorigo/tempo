@@ -24,9 +24,10 @@ independent verification.
 
 ## Limits
 
-The verifier proves translational speed, acceleration, and jerk for
-constant-heading holonomic motion, and reports exact zero angular velocity,
-acceleration, and jerk for that model. It does not implement differential drive,
+The verifier proves translational magnitude limits and optional signed world-axis
+velocity, acceleration, and jerk intervals for constant-heading holonomic
+motion. It reports exact zero angular velocity, acceleration, and jerk for that
+model. It does not implement differential drive,
 varying heading, in-place turns, holds, angular or wheel kinematic checks,
 static curvature checks, collision checking, actuator dynamics, or physical
 braking. Arc-length bounds are diagnostics and are not used as the authoritative

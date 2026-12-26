@@ -34,10 +34,11 @@ pub use polynomial::{BernsteinPolynomial, PolyError, Polynomial, StructureLimits
 pub use scalar::{NumericLimits, Rational, ScalarError};
 pub use template::{CanonicalNodePose, EdgeTemplate, ProfileId, TemplateError};
 pub use trajectory::{
-    BoundaryConditions, BoundarySide, BoundaryState, CertifiedTrajectory, Direction2,
-    KinematicQuantity, MotionLimits, PhaseBounds, StateAt, Trajectory, TrajectoryError,
-    TranslationPhase, UnknownReason, VerificationConfig, VerifyFailure, VerifyOutcome,
-    verify_trajectory, verify_trajectory_with_boundaries,
+    AxisLimits, AxisQuantity, BoundaryConditions, BoundarySide, BoundaryState, CertifiedTrajectory,
+    CoordinateAxis, Direction2, KinematicQuantity, MotionLimits, PhaseBounds, SignedLimit, StateAt,
+    Trajectory, TrajectoryError, TranslationPhase, UnknownReason, VerificationConfig,
+    VerifyFailure, VerifyOutcome, verify_trajectory, verify_trajectory_with_axis_limits,
+    verify_trajectory_with_boundaries,
 };
 pub use units::{FrameId, LengthUnit, TickScale, UnitError};
 pub use work::{BudgetKind, WorkBudget, WorkError};
