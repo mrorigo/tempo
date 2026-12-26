@@ -2,10 +2,11 @@ use num_bigint::BigInt;
 use tempo::{
     BernsteinPolynomial, BoundarySide, Direction2, DurationRequest, ExportConfig, ExportFailure,
     ExportOutcome, GenerateRequest, GenerationOutcome, HeadingLaw, HoldPhase, MotionLimits,
-    NumericLimits, Path, PathLocation, Point2, Rational, Segment, StopOutcome, StopRequest,
-    TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome, WorkBudget,
-    dilate_rest_phase_block, export_trajectory, flythrough_candidate, flythrough_line_candidate,
-    parameterize, plan_stop, uniformly_dilate_candidate, verify_trajectory,
+    NumericLimits, Path, PathLocation, Point2, Rational, RotatePhase, Segment, StopOutcome,
+    StopRequest, TickScale, Trajectory, TranslationPhase, VerificationConfig, VerifyOutcome,
+    WorkBudget, dilate_rest_phase_block, export_trajectory, flythrough_candidate,
+    flythrough_line_candidate, parameterize, plan_stop, uniformly_dilate_candidate,
+    verify_trajectory,
 };
 
 fn limits() -> NumericLimits {
@@ -158,6 +159,101 @@ fn explicit_knot_hold_is_sampled_verified_and_keeps_fixed_duration_when_dilated(
         q(11, 1)
     );
     assert_eq!(dilated.holds()[0].duration_ticks, q(3, 1));
+}
+
+#[test]
+fn explicit_in_place_rotation_is_sampled_and_continuously_verified() {
+    let path = Path::new(
+        vec![Segment::Line([
+            Point2::new(q(0, 1), q(0, 1)),
+            Point2::new(q(10, 1), q(0, 1)),
+        ])],
+        limits(),
+    )
+    .expect("valid line path");
+    let east = Direction2::new(q(1, 1), q(0, 1)).expect("east heading");
+    let north = Direction2::new(q(0, 1), q(1, 1)).expect("north heading");
+    let candidate = Trajectory::new_with_stationary_phases(
+        path,
+        east.clone(),
+        vec![HeadingLaw {
+            start: north.clone(),
+            end: north,
+        }],
+        Vec::new(),
+        vec![RotatePhase {
+            after_segment: None,
+            heading_law: HeadingLaw {
+                start: east,
+                end: Direction2::new(q(0, 1), q(1, 1)).expect("north heading"),
+            },
+            progress: rest_progress(),
+            duration_ticks: q(4, 1),
+        }],
+        TickScale::new(BigInt::from(1), BigInt::from(1), limits()).expect("tick scale"),
+        vec![TranslationPhase {
+            segment: 0,
+            progress: rest_progress(),
+            duration_ticks: q(10, 1),
+        }],
+    );
+    assert_eq!(
+        candidate.duration_ticks(limits()).expect("duration"),
+        q(14, 1)
+    );
+    let middle = candidate
+        .sample(&q(2, 1), limits())
+        .expect("rotation midpoint");
+    assert!(middle.is_rotate);
+    assert_eq!(middle.position.x, q(0, 1));
+    assert_eq!(middle.heading.x, q(1, 2));
+    assert_eq!(middle.heading.y, q(1, 2));
+    assert_eq!(middle.angular_velocity, q(15, 16));
+
+    let mut motion = request(DurationRequest::ExactTicks { ticks: 10 }).limits;
+    motion.linear_speed = q(2, 1);
+    motion.angular_speed = q(2, 1);
+    motion.angular_acceleration = q(2, 1);
+    motion.angular_jerk = q(10, 1);
+    let verified = verify_trajectory(
+        &candidate,
+        &motion,
+        VerificationConfig { max_depth: 24 },
+        limits(),
+        &mut WorkBudget::new(0, 200_000, 0, 0),
+    );
+    match verified {
+        VerifyOutcome::Certified { trajectory, bounds } => {
+            assert_eq!(bounds.len(), 2);
+            assert_eq!(bounds[0].phase, 0);
+            assert_eq!(bounds[0].speed_squared, q(0, 1));
+            assert_eq!(bounds[1].phase, 1);
+            let end = trajectory
+                .trajectory()
+                .sample_with_side(&q(4, 1), BoundarySide::Left, limits())
+                .expect("rotation end");
+            assert_eq!(end.heading.x, q(0, 1));
+            assert_eq!(end.heading.y, q(1, 1));
+            assert_eq!(end.angular_velocity, q(0, 1));
+            let exported = export_trajectory(
+                &trajectory,
+                &ExportConfig {
+                    max_position_error: q(1, 100),
+                    max_angle_error: q(1, 100),
+                    max_pieces: 64,
+                    chart_resolution: 64,
+                    max_depth: 12,
+                },
+                limits(),
+                &mut WorkBudget::new(0, 100_000, 0, 0),
+            );
+            assert!(matches!(
+                exported,
+                ExportOutcome::Uncertified(ExportFailure::UnsupportedRotationPhase)
+            ));
+        }
+        other => panic!("expected explicit rotation to certify, got {other:?}"),
+    }
 }
 
 #[test]

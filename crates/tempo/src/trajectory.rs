@@ -183,6 +183,19 @@ pub struct HoldPhase {
     pub heading: Direction2,
 }
 
+/// Explicit rest-to-rest in-place rotation at a path endpoint or segment knot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RotatePhase {
+    /// Path knot where rotation occurs; `None` is the route start.
+    pub after_segment: Option<usize>,
+    /// Affine rational direction-vector rotation law.
+    pub heading_law: HeadingLaw,
+    /// Monotone rest-to-rest progress law over normalized phase time.
+    pub progress: BernsteinPolynomial,
+    /// Positive duration measured in the trajectory's ticks.
+    pub duration_ticks: Rational,
+}
+
 impl HeadingLaw {
     /// Creates a constant direction law.
     #[must_use]
@@ -230,6 +243,7 @@ pub struct Trajectory {
     phases: Vec<TranslationPhase>,
     heading_laws: Vec<HeadingLaw>,
     holds: Vec<HoldPhase>,
+    rotations: Vec<RotatePhase>,
 }
 
 impl Trajectory {
@@ -298,6 +312,42 @@ impl Trajectory {
         tick_scale: TickScale,
         phases: Vec<TranslationPhase>,
     ) -> Self {
+        Self::new_with_stationary_phases(
+            path,
+            heading,
+            heading_laws,
+            holds,
+            Vec::new(),
+            tick_scale,
+            phases,
+        )
+    }
+
+    /// Creates a candidate with translations, fixed holds, and rotations.
+    ///
+    /// Holds and rotations may not occupy the same knot. A rotation is
+    /// authorized by its explicit presence and must connect at-rest adjacent
+    /// translations with exact heading endpoints.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Original ordered path geometry.
+    /// * `heading` - Initial reference direction.
+    /// * `heading_laws` - One affine heading law per translation.
+    /// * `holds` - Explicit stationary intervals at path knots.
+    /// * `rotations` - Explicit rest-to-rest angular intervals at path knots.
+    /// * `tick_scale` - Exact physical duration represented by one tick.
+    /// * `phases` - Ordered translation progress laws and durations.
+    #[must_use]
+    pub fn new_with_stationary_phases(
+        path: Path,
+        heading: Direction2,
+        heading_laws: Vec<HeadingLaw>,
+        holds: Vec<HoldPhase>,
+        rotations: Vec<RotatePhase>,
+        tick_scale: TickScale,
+        phases: Vec<TranslationPhase>,
+    ) -> Self {
         Self {
             path,
             heading,
@@ -305,6 +355,7 @@ impl Trajectory {
             phases,
             heading_laws,
             holds,
+            rotations,
         }
     }
 
@@ -347,6 +398,12 @@ impl Trajectory {
         &self.holds
     }
 
+    /// Returns explicit rotations in their supplied order.
+    #[must_use]
+    pub fn rotations(&self) -> &[RotatePhase] {
+        &self.rotations
+    }
+
     /// Returns whether every phase uses the stored constant reference heading.
     #[must_use]
     pub fn has_constant_heading(&self) -> bool {
@@ -359,6 +416,12 @@ impl Trajectory {
     #[must_use]
     pub fn has_holds(&self) -> bool {
         !self.holds.is_empty()
+    }
+
+    /// Returns whether the trajectory contains explicit in-place rotations.
+    #[must_use]
+    pub fn has_rotations(&self) -> bool {
+        !self.rotations.is_empty()
     }
 
     /// Returns the exact total duration in ticks.
@@ -383,6 +446,11 @@ impl Trajectory {
                     })?,
                 limits,
             )
+            .and_then(|sum| {
+                self.rotations.iter().try_fold(sum, |sum, rotate| {
+                    sum.checked_add(&rotate.duration_ticks, limits)
+                })
+            })
             .map_err(TrajectoryError::Scalar)
     }
 
@@ -409,6 +477,13 @@ impl Trajectory {
         {
             start = start.checked_add(&hold.duration_ticks, limits)?;
         }
+        for rotate in self
+            .rotations
+            .iter()
+            .filter(|rotate| rotate.after_segment.is_none())
+        {
+            start = start.checked_add(&rotate.duration_ticks, limits)?;
+        }
         for (index, phase) in self.phases.iter().enumerate() {
             if index == phase_index {
                 return Ok(start);
@@ -421,17 +496,32 @@ impl Trajectory {
             {
                 start = start.checked_add(&hold.duration_ticks, limits)?;
             }
+            for rotate in self
+                .rotations
+                .iter()
+                .filter(|rotate| rotate.after_segment == Some(index))
+            {
+                start = start.checked_add(&rotate.duration_ticks, limits)?;
+            }
         }
         Err(TrajectoryError::InvalidProgress)
     }
 
     fn schedule(&self) -> Vec<ScheduledPhase<'_>> {
-        let mut schedule = Vec::with_capacity(self.phases.len() + self.holds.len());
+        let mut schedule =
+            Vec::with_capacity(self.phases.len() + self.holds.len() + self.rotations.len());
         schedule.extend(
             self.holds
                 .iter()
                 .filter(|hold| hold.after_segment.is_none())
                 .map(ScheduledPhase::Hold),
+        );
+        schedule.extend(
+            self.rotations
+                .iter()
+                .enumerate()
+                .filter(|(_, rotate)| rotate.after_segment.is_none())
+                .map(|(index, rotate)| ScheduledPhase::Rotate(index, rotate)),
         );
         for (index, phase) in self.phases.iter().enumerate() {
             schedule.push(ScheduledPhase::Translation(index, phase));
@@ -440,6 +530,13 @@ impl Trajectory {
                     .iter()
                     .filter(|hold| hold.after_segment == Some(index))
                     .map(ScheduledPhase::Hold),
+            );
+            schedule.extend(
+                self.rotations
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, rotate)| rotate.after_segment == Some(index))
+                    .map(|(rotation_index, rotate)| ScheduledPhase::Rotate(rotation_index, rotate)),
             );
         }
         schedule
@@ -548,6 +645,7 @@ impl Trajectory {
                             phase_index,
                             segment: phase.segment,
                             is_hold: false,
+                            is_rotate: false,
                             progress: phase.progress.evaluate(&x, limits)?,
                             position: Point2::new(
                                 polynomials.position_x.evaluate(&x, limits)?,
@@ -579,6 +677,7 @@ impl Trajectory {
                             phase_index,
                             segment,
                             is_hold: true,
+                            is_rotate: false,
                             progress,
                             position,
                             velocity_x: zero.clone(),
@@ -591,6 +690,43 @@ impl Trajectory {
                             angular_acceleration: zero.clone(),
                             angular_jerk: zero,
                             heading: hold.heading.clone(),
+                        })
+                    }
+                    ScheduledPhase::Rotate(_, rotate) => {
+                        let (segment, _at, position) =
+                            self.hold_location(rotate.after_segment, limits)?;
+                        let progress_power = rotate.progress.to_power(limits)?;
+                        let seconds = rotate
+                            .duration_ticks
+                            .checked_mul(self.tick_scale.seconds_per_tick(), limits)?;
+                        let heading_law = heading_law_polynomials(
+                            &rotate.heading_law,
+                            &progress_power,
+                            &seconds,
+                            limits,
+                        )?;
+                        let zero = Rational::zero(limits)?;
+                        Ok(StateAt {
+                            at_ticks: at_ticks.clone(),
+                            phase_index,
+                            segment,
+                            is_hold: false,
+                            is_rotate: true,
+                            progress: rotate.progress.evaluate(&x, limits)?,
+                            position,
+                            velocity_x: zero.clone(),
+                            velocity_y: zero.clone(),
+                            acceleration_x: zero.clone(),
+                            acceleration_y: zero.clone(),
+                            jerk_x: zero.clone(),
+                            jerk_y: zero.clone(),
+                            angular_velocity: heading_law.2.velocity_at(&x, limits)?,
+                            angular_acceleration: heading_law.2.acceleration_at(&x, limits)?,
+                            angular_jerk: heading_law.2.jerk_at(&x, limits)?,
+                            heading: Direction2::new(
+                                heading_law.0.evaluate(&x, limits)?,
+                                heading_law.1.evaluate(&x, limits)?,
+                            )?,
                         })
                     }
                 };
@@ -612,6 +748,8 @@ pub struct StateAt {
     pub segment: usize,
     /// Whether this sample lies in an explicit stationary hold.
     pub is_hold: bool,
+    /// Whether this sample lies in an explicit in-place rotation.
+    pub is_rotate: bool,
     /// Segment progress parameter.
     pub progress: Rational,
     /// Exact planar position.
@@ -641,6 +779,7 @@ pub struct StateAt {
 enum ScheduledPhase<'a> {
     Translation(usize, &'a TranslationPhase),
     Hold(&'a HoldPhase),
+    Rotate(usize, &'a RotatePhase),
 }
 
 impl ScheduledPhase<'_> {
@@ -648,6 +787,7 @@ impl ScheduledPhase<'_> {
         match self {
             Self::Translation(_, phase) => &phase.duration_ticks,
             Self::Hold(phase) => &phase.duration_ticks,
+            Self::Rotate(_, phase) => &phase.duration_ticks,
         }
     }
 }
@@ -850,6 +990,8 @@ pub enum TrajectoryError {
     InvalidHeadingLaw,
     /// Hold location, duration, or knot authorization is invalid.
     InvalidHold,
+    /// Rotation location, duration, or endpoint authorization is invalid.
+    InvalidRotation,
     /// A mandatory positive magnitude limit is zero or negative.
     NonPositiveLimit,
     /// Differential-drive track width or wheel radius is zero or negative.
@@ -1314,6 +1456,18 @@ fn angular_polynomials(
     })
 }
 
+fn heading_law_polynomials(
+    heading_law: &HeadingLaw,
+    progress: &Polynomial,
+    seconds: &Rational,
+    limits: NumericLimits,
+) -> Result<(Polynomial, Polynomial, AngularPolynomials), TrajectoryError> {
+    let heading_x = affine_progress(&heading_law.start.x, &heading_law.end.x, progress, limits)?;
+    let heading_y = affine_progress(&heading_law.start.y, &heading_law.end.y, progress, limits)?;
+    let angular = angular_polynomials(&heading_x, &heading_y, seconds, limits)?;
+    Ok((heading_x, heading_y, angular))
+}
+
 fn scale_polynomial(
     polynomial: &Polynomial,
     scalar: &Rational,
@@ -1380,8 +1534,12 @@ fn verify_inner(
             .ok_or(VerifyError::Rejected(VerifyFailure::Structural(
                 TrajectoryError::InvalidHeadingLaw,
             )))?;
-    if !directions_match(&candidate.heading, &first_heading.start, limits)
-        .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+    if !candidate
+        .rotations
+        .iter()
+        .any(|rotate| rotate.after_segment.is_none())
+        && !directions_match(&candidate.heading, &first_heading.start, limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
     {
         return Err(VerifyError::Rejected(VerifyFailure::Structural(
             TrajectoryError::InvalidHeadingLaw,
@@ -1581,7 +1739,14 @@ fn verify_inner(
             TrajectoryError::BoundaryStateMismatch,
         )));
     }
-    for pair in verified_phases.windows(2) {
+    for (index, pair) in verified_phases.windows(2).enumerate() {
+        if candidate
+            .rotations
+            .iter()
+            .any(|rotate| rotate.after_segment == Some(index))
+        {
+            continue;
+        }
         let matches = phase_boundary_matches(&pair[0], &pair[1], limits)
             .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
         if !matches {
@@ -1590,7 +1755,17 @@ fn verify_inner(
             )));
         }
     }
-    let mut scheduled_bounds = Vec::with_capacity(candidate.phases.len() + candidate.holds.len());
+    let rotation_bounds = validate_rotations(
+        candidate,
+        &verified_phases,
+        motion_limits,
+        config,
+        limits,
+        budget,
+    )?;
+    let mut scheduled_bounds = Vec::with_capacity(
+        candidate.phases.len() + candidate.holds.len() + candidate.rotations.len(),
+    );
     for (phase_index, scheduled) in candidate.schedule().iter().enumerate() {
         match scheduled {
             ScheduledPhase::Translation(translation_index, _) => {
@@ -1610,9 +1785,186 @@ fn verify_inner(
                 angular_acceleration_squared: zero.clone(),
                 angular_jerk_squared: zero.clone(),
             }),
+            ScheduledPhase::Rotate(rotation_index, _) => {
+                let mut bound =
+                    rotation_bounds
+                        .get(*rotation_index)
+                        .cloned()
+                        .ok_or(VerifyError::Rejected(VerifyFailure::Structural(
+                            TrajectoryError::InvalidRotation,
+                        )))?;
+                bound.phase = phase_index;
+                scheduled_bounds.push(bound);
+            }
         }
     }
     Ok(scheduled_bounds)
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_rotations(
+    candidate: &Trajectory,
+    phases: &[PhasePolynomials],
+    motion_limits: &MotionLimits,
+    config: VerificationConfig,
+    limits: NumericLimits,
+    budget: &mut WorkBudget,
+) -> Result<Vec<PhaseBounds>, VerifyError> {
+    let zero =
+        Rational::zero(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let one =
+        Rational::one(limits).map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+    let mut prior_slot = None;
+    let mut bounds = Vec::with_capacity(candidate.rotations.len());
+    for (rotation_index, rotate) in candidate.rotations.iter().enumerate() {
+        let invalid =
+            || VerifyError::Rejected(VerifyFailure::Structural(TrajectoryError::InvalidRotation));
+        let slot = match rotate.after_segment {
+            None => 0,
+            Some(index) if index < phases.len() => index + 1,
+            Some(_) => return Err(invalid()),
+        };
+        if prior_slot.is_some_and(|previous| previous >= slot)
+            || candidate
+                .holds
+                .iter()
+                .any(|hold| hold.after_segment == rotate.after_segment)
+            || rotate.duration_ticks <= zero
+            || rotate.progress.degree().unwrap_or(0) > 5
+            || rotate.progress.controls().first() != Some(&zero)
+            || rotate.progress.controls().last() != Some(&one)
+        {
+            return Err(invalid());
+        }
+        prior_slot = Some(slot);
+        rotate.heading_law.validate(limits).map_err(|_| invalid())?;
+        let progress = rotate
+            .progress
+            .to_power(limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let derivative = progress
+            .derivative(limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let derivative_controls = derivative
+            .to_bernstein(derivative.degree().unwrap_or(0), limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        if derivative_controls
+            .controls()
+            .iter()
+            .any(|control| control < &zero)
+        {
+            return Err(invalid());
+        }
+        let seconds = rotate
+            .duration_ticks
+            .checked_mul(candidate.tick_scale.seconds_per_tick(), limits)
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        let (_, _, angular) =
+            heading_law_polynomials(&rotate.heading_law, &progress, &seconds, limits)
+                .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?;
+        if !angular_boundary_is_rest_polys(&angular, &zero, limits)
+            .and_then(|start_rest| {
+                Ok(start_rest && angular_boundary_is_rest_polys(&angular, &one, limits)?)
+            })
+            .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+        {
+            return Err(invalid());
+        }
+        let mut endpoints = Vec::with_capacity(2);
+        if let Some(after_segment) = rotate.after_segment {
+            endpoints.push((
+                phases.get(after_segment).ok_or_else(invalid)?,
+                &one,
+                &rotate.heading_law.start,
+            ));
+            if let Some(next) = phases.get(after_segment + 1) {
+                endpoints.push((next, &zero, &rotate.heading_law.end));
+            }
+        } else if let Some(first) = phases.first() {
+            if !directions_match(&candidate.heading, &rotate.heading_law.start, limits)
+                .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+            {
+                return Err(invalid());
+            }
+            endpoints.push((first, &zero, &rotate.heading_law.end));
+        } else {
+            return Err(invalid());
+        }
+        let (_, _, point) = candidate
+            .hold_location(rotate.after_segment, limits)
+            .map_err(|_| invalid())?;
+        for (phase, at, expected_heading) in endpoints {
+            if !phase_is_rest_at(phase, at, limits)
+                .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+                || phase
+                    .position_x
+                    .evaluate(at, limits)
+                    .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+                    != point.x
+                || phase
+                    .position_y
+                    .evaluate(at, limits)
+                    .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+                    != point.y
+                || !phase_heading_matches(phase, at, expected_heading, limits)
+                    .map_err(|_| VerifyError::Unknown(UnknownReason::NumericLimit))?
+            {
+                return Err(invalid());
+            }
+        }
+        let phase_number = candidate.phases.len() + rotation_index;
+        let angular_speed_squared = prove_rational_upper_bound(
+            &angular.velocity_numerator,
+            &angular.velocity_denominator,
+            &motion_limits.angular_speed,
+            phase_number,
+            KinematicQuantity::AngularSpeed,
+            config.max_depth,
+            limits,
+            budget,
+        )?;
+        let angular_acceleration_squared = prove_rational_upper_bound(
+            &angular.acceleration_numerator,
+            &angular.acceleration_denominator,
+            &motion_limits.angular_acceleration,
+            phase_number,
+            KinematicQuantity::AngularAcceleration,
+            config.max_depth,
+            limits,
+            budget,
+        )?;
+        let angular_jerk_squared = prove_rational_upper_bound(
+            &angular.jerk_numerator,
+            &angular.jerk_denominator,
+            &motion_limits.angular_jerk,
+            phase_number,
+            KinematicQuantity::AngularJerk,
+            config.max_depth,
+            limits,
+            budget,
+        )?;
+        bounds.push(PhaseBounds {
+            phase: phase_number,
+            speed_squared: zero.clone(),
+            acceleration_squared: zero.clone(),
+            jerk_squared: zero.clone(),
+            angular_speed_squared,
+            angular_acceleration_squared,
+            angular_jerk_squared,
+        });
+    }
+    Ok(bounds)
+}
+
+fn angular_boundary_is_rest_polys(
+    angular: &AngularPolynomials,
+    at: &Rational,
+    limits: NumericLimits,
+) -> Result<bool, TrajectoryError> {
+    Ok(
+        angular.velocity_at(at, limits)?.is_zero()
+            && angular.acceleration_at(at, limits)?.is_zero(),
+    )
 }
 
 #[allow(clippy::result_large_err)]

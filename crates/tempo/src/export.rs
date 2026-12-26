@@ -84,6 +84,8 @@ pub enum ExportFailure {
     UnsupportedHeadingLaw,
     /// The exporter does not yet include stationary hold intervals.
     UnsupportedHoldPhase,
+    /// The exporter does not yet include in-place rotation intervals.
+    UnsupportedRotationPhase,
     /// No rational chart grid point met the requested angle error.
     AngularTolerance,
     /// Position tolerance remained unresolved at the depth limit.
@@ -114,6 +116,8 @@ pub enum ExportCheckFailure {
     UnsupportedHeadingLaw,
     /// The checker does not yet include stationary hold intervals.
     UnsupportedHoldPhase,
+    /// The checker does not yet include in-place rotation intervals.
+    UnsupportedRotationPhase,
     /// Piece times do not cover the source domain contiguously.
     TimeCoverage,
     /// Piece endpoint position or rotation is discontinuous.
@@ -175,14 +179,19 @@ fn check_export_inner(
     limits: NumericLimits,
     budget: &mut WorkBudget,
 ) -> Result<(), CheckError> {
-    if !source.has_constant_heading() {
+    if source.has_rotations() {
         return Err(CheckError::Rejected(
-            ExportCheckFailure::UnsupportedHeadingLaw,
+            ExportCheckFailure::UnsupportedRotationPhase,
         ));
     }
     if source.has_holds() {
         return Err(CheckError::Rejected(
             ExportCheckFailure::UnsupportedHoldPhase,
+        ));
+    }
+    if !source.has_constant_heading() {
+        return Err(CheckError::Rejected(
+            ExportCheckFailure::UnsupportedHeadingLaw,
         ));
     }
     if approximation.source != *source {
@@ -435,14 +444,19 @@ fn export_inner(
     limits: NumericLimits,
     budget: &mut WorkBudget,
 ) -> Result<PoseApproximation, ExportError> {
-    if !source.has_constant_heading() {
+    if source.has_rotations() {
         return Err(ExportError::Uncertified(
-            ExportFailure::UnsupportedHeadingLaw,
+            ExportFailure::UnsupportedRotationPhase,
         ));
     }
     if source.has_holds() {
         return Err(ExportError::Uncertified(
             ExportFailure::UnsupportedHoldPhase,
+        ));
+    }
+    if !source.has_constant_heading() {
+        return Err(ExportError::Uncertified(
+            ExportFailure::UnsupportedHeadingLaw,
         ));
     }
     if config.max_pieces == 0 || config.chart_resolution == 0 {

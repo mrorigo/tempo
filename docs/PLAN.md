@@ -48,7 +48,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 2 — trajectory representation and independent verifier
 
-**Status:** Partial. Exact sampling and continuous linear/angular magnitude plus signed world-axis checks support holonomic translation with constant or affine rational heading laws. Angular limits use exact rational-function inequalities over each full phase. The version 1 CLI accepts per-segment heading laws and carries them through parameterize, verify, and sample. Explicit fixed holds are verified at route endpoints and knots. An exact differential-drive axle-to-wheel derivative mapping is implemented and checked against forward, reverse, and spin references. Differential-drive trajectory profiles and continuous wheel-limit verification, in-place rotations, and certificate records are still absent.
+**Status:** Partial. Exact sampling and continuous linear/angular magnitude plus signed world-axis checks support holonomic translation with constant or affine rational heading laws. Explicit fixed holds and rest-to-rest in-place rotations are verified at route endpoints and knots; angular limits are proved continuously for rotations. The version 1 CLI carries affine heading laws and fixed holds through parameterize, verify, and sample. An exact differential-drive axle-to-wheel derivative mapping is implemented and checked against forward, reverse, and spin references. Differential-drive trajectory profiles, continuous wheel-limit verification, CLI rotation DTOs, and certificate records remain open.
 
 **Scope**
 
@@ -66,7 +66,7 @@ This plan turns the normative requirements in [SPEC.md](SPEC.md) §20 into revie
 
 ## Stage 3 — conservative rest-to-rest generation
 
-**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. Core and CLI support fixed-duration holds at path knots with rest and heading continuity checks; CLI parameterization subtracts fixed hold time from the movement budget and verifies the complete schedule. Planned stop remains constant-heading and hold-free. Schema-complete interchange, explicit turns, and proven-infeasible witnesses remain absent.
+**Status:** Partial. The quintic stop-at-each-segment baseline and bounded integer duration attempts use the independent verifier. A fixed-duration planned-stop candidate accepts a non-rest initial state and explicit terminal boundary state. Core and CLI support fixed-duration holds at path knots with rest and heading continuity checks; CLI parameterization subtracts fixed hold time from the movement budget and verifies the complete schedule. The core verifies explicit rest-to-rest rotations, but CLI turn requests, generated turn schedules, and proven-infeasible witnesses remain absent. Planned stop remains constant-heading and hold-free.
 
 **Scope**
 

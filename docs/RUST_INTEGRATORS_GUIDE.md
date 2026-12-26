@@ -11,10 +11,13 @@ to construct an `EdgeTemplate`. The export checker is available as
 same-time approximation properties only; it does not establish collision
 freedom or authorize execution.
 
-The core verifier and CLI request schema support holonomic translation with
-constant or affine rational heading laws and explicit fixed holds at route
-knots. The planned-stop CLI supports constant heading without holds; the
-exporter currently rejects holds and variable heading. Do not model differential-drive, steering, actuator,
+The core verifier supports holonomic translation with constant or affine
+rational heading laws, explicit fixed holds, and rest-to-rest in-place
+rotations at route knots. Rotations receive continuous angular limit proofs
+and require exact rest and heading agreement with adjacent translations. The
+CLI supports affine heading laws and fixed holds; rotation requests remain
+Rust API only. The planned-stop CLI supports constant heading without holds;
+the exporter rejects holds, rotations, and variable heading. Do not model differential-drive, steering, actuator,
 or physical braking behavior as if the current verifier checked it.
 `DifferentialDrive::wheel_kinematics` provides the exact axle-to-wheel
 derivative map, but the trajectory verifier does not yet certify

@@ -337,11 +337,24 @@ pub fn uniformly_dilate_candidate(
             })
         })
         .collect::<Result<Vec<_>, crate::ScalarError>>()?;
-    Ok(Trajectory::new_with_phases(
+    let rotations = candidate
+        .rotations()
+        .iter()
+        .map(|rotate| {
+            Ok(crate::RotatePhase {
+                after_segment: rotate.after_segment,
+                heading_law: rotate.heading_law.clone(),
+                progress: rotate.progress.clone(),
+                duration_ticks: rotate.duration_ticks.checked_mul(&factor, limits)?,
+            })
+        })
+        .collect::<Result<Vec<_>, crate::ScalarError>>()?;
+    Ok(Trajectory::new_with_stationary_phases(
         candidate.path().clone(),
         candidate.heading().clone(),
         candidate.heading_laws().to_vec(),
         candidate.holds().to_vec(),
+        rotations,
         candidate.tick_scale().clone(),
         phases,
     ))
@@ -401,11 +414,31 @@ pub fn dilate_rest_phase_block(
             })
         })
         .collect::<Result<Vec<_>, crate::ScalarError>>()?;
-    Ok(Trajectory::new_with_phases(
+    let rotations = source
+        .rotations()
+        .iter()
+        .map(|rotate| {
+            let should_scale = rotate
+                .after_segment
+                .is_some_and(|index| first_phase <= index && index < last_phase);
+            Ok(crate::RotatePhase {
+                after_segment: rotate.after_segment,
+                heading_law: rotate.heading_law.clone(),
+                progress: rotate.progress.clone(),
+                duration_ticks: if should_scale {
+                    rotate.duration_ticks.checked_mul(&factor, limits)?
+                } else {
+                    rotate.duration_ticks.clone()
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, crate::ScalarError>>()?;
+    Ok(Trajectory::new_with_stationary_phases(
         source.path().clone(),
         source.heading().clone(),
         source.heading_laws().to_vec(),
         source.holds().to_vec(),
+        rotations,
         source.tick_scale().clone(),
         phases,
     ))
