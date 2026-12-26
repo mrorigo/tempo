@@ -51,7 +51,11 @@ field is capped at 10,000,000 and `max_depth` at 64. A request includes
 `heading`, ordered line/cubic `path`, six magnitude `limits`, a `timing` policy,
 and finite `budget` fields. Optional `heading_laws` is an array matching the
 path segment count; each item has rational `start` and `end` two-vectors. The
-interpolated direction must not cross zero. Optional `numeric_limits` sets the input,
+interpolated direction must not cross zero. Optional `holds` lists fixed
+stationary durations at the route start or after a segment, with an explicit
+heading. Hold headings must match adjacent translations, and the verifier
+requires rest at each adjacent phase boundary. Fixed holds count toward the
+requested total timing. Optional `numeric_limits` sets the input,
 intermediate, and raw rational component bit caps as unsigned integer strings;
 when omitted, the specification defaults apply. Optional `axis_limits` gives
 signed x/y velocity, acceleration, and jerk intervals; every interval must

@@ -32,6 +32,8 @@ struct RequestDto {
     heading: [Rat; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     heading_laws: Option<Vec<HeadingLawDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holds: Option<Vec<HoldDto>>,
     path: Vec<SegmentDto>,
     limits: LimitsDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +162,16 @@ struct HeadingLawDto {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+struct HoldDto {
+    /// Omitted for a hold at the route start; otherwise a canonical segment index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_segment: Option<String>,
+    duration_ticks: Rat,
+    heading: [Rat; 2],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct CandidateDto {
     schema_version: u32,
     frame: String,
@@ -169,6 +181,8 @@ struct CandidateDto {
     heading: [Rat; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     heading_laws: Option<Vec<HeadingLawDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holds: Option<Vec<HoldDto>>,
     path: Vec<SegmentDto>,
     phases: Vec<PhaseDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,8 +375,26 @@ fn run() -> Result<(), (u8, String)> {
         "parameterize" if second.is_none() && third.is_none() => {
             let request_dto = read_json::<RequestDto>(&first)?;
             let request = build_request(&request_dto)?;
+            let holds = build_holds(&request_dto, request.numeric_limits)?;
+            let hold_duration = holds
+                .iter()
+                .try_fold(
+                    Rational::zero(request.numeric_limits).map_err(|error| {
+                        model_error(format!("invalid numeric limits: {error:?}"))
+                    })?,
+                    |sum, hold| sum.checked_add(&hold.duration_ticks, request.numeric_limits),
+                )
+                .map_err(|error| {
+                    model_error(format!("hold duration arithmetic failed: {error:?}"))
+                })?;
+            let mut generation_request = request.clone();
+            generation_request.duration = movement_duration_request(
+                request.duration,
+                &hold_duration,
+                request.numeric_limits,
+            )?;
             let mut budget = make_budget(request_dto.budget);
-            match parameterize(&request, &mut budget) {
+            match parameterize(&generation_request, &mut budget) {
                 tempo::GenerationOutcome::Certified {
                     trajectory,
                     duration_ticks,
@@ -378,6 +410,7 @@ fn run() -> Result<(), (u8, String)> {
                         seconds_per_tick: request_dto.seconds_per_tick.clone(),
                         heading: request_dto.heading.clone(),
                         heading_laws: request_dto.heading_laws.clone(),
+                        holds: request_dto.holds.clone(),
                         path: request_dto.path.clone(),
                         phases: trajectory
                             .phases()
@@ -396,7 +429,15 @@ fn run() -> Result<(), (u8, String)> {
                         boundaries: None,
                     };
                     let mut bounds = bounds;
-                    if request_dto.axis_limits.is_some() || request_dto.heading_laws.is_some() {
+                    let total_duration = duration_ticks
+                        .checked_add(&hold_duration, request.numeric_limits)
+                        .map_err(|error| {
+                            model_error(format!("total duration overflow: {error:?}"))
+                        })?;
+                    if request_dto.axis_limits.is_some()
+                        || request_dto.heading_laws.is_some()
+                        || request_dto.holds.is_some()
+                    {
                         let candidate_trajectory =
                             build_candidate(&request_dto, &candidate, request.numeric_limits)?;
                         match verify_candidate(
@@ -429,7 +470,7 @@ fn run() -> Result<(), (u8, String)> {
                     let output = serde_json::json!({
                         "schema_version": 1,
                         "status": "certified",
-                        "duration_ticks": duration_ticks.canonical_string(),
+                        "duration_ticks": total_duration.canonical_string(),
                         "candidates_attempted": candidates_attempted.to_string(),
                         "bounds": bounds.iter().map(|bound| serde_json::json!({
                             "phase": bound.phase.to_string(),
@@ -640,9 +681,9 @@ fn run() -> Result<(), (u8, String)> {
             if stop_dto.schema_version != 1 {
                 return Err(model_error("unsupported stop schema_version"));
             }
-            if stop_dto.request.heading_laws.is_some() {
+            if stop_dto.request.heading_laws.is_some() || stop_dto.request.holds.is_some() {
                 return Err(model_error(
-                    "planned stop currently supports the constant heading field only",
+                    "planned stop currently supports the constant heading field and no hold phases",
                 ));
             }
             let request = build_request(&stop_dto.request)?;
@@ -693,6 +734,7 @@ fn run() -> Result<(), (u8, String)> {
                 seconds_per_tick: stop_dto.request.seconds_per_tick.clone(),
                 heading: stop_dto.request.heading.clone(),
                 heading_laws: None,
+                holds: None,
                 path: stop_dto.request.path.clone(),
                 phases: motion
                     .phases()
@@ -769,7 +811,32 @@ fn build_request(dto: &RequestDto) -> Result<GenerateRequest, (u8, String)> {
         ));
     }
     let limits = request_numeric_limits(dto)?;
-    let _ = build_heading_laws(dto, limits)?;
+    let heading_laws = build_heading_laws(dto, limits)?;
+    let holds = build_holds(dto, limits)?;
+    for hold in &holds {
+        let law_index = hold.after_segment.unwrap_or(0);
+        let law = heading_laws
+            .get(law_index)
+            .ok_or_else(|| model_error("hold location has no adjacent translation"))?;
+        let before = match hold.after_segment {
+            None => &law.start,
+            Some(_) => &law.end,
+        };
+        if !directions_match(before, &hold.heading, limits)? {
+            return Err(model_error(
+                "hold heading must match the adjacent translation",
+            ));
+        }
+        if hold.after_segment.is_some() {
+            if let Some(next_law) = heading_laws.get(law_index + 1) {
+                if !directions_match(&next_law.start, &hold.heading, limits)? {
+                    return Err(model_error(
+                        "hold heading must match the adjacent translation",
+                    ));
+                }
+            }
+        }
+    }
     if let Some(axis_limits) = &dto.axis_limits {
         let _ = build_axis_limits(axis_limits, limits)?;
     }
@@ -961,6 +1028,145 @@ fn directions_match(
     Ok(cross.is_zero() && dot.numerator().sign() == num_bigint::Sign::Plus)
 }
 
+fn build_holds(
+    dto: &RequestDto,
+    limits: NumericLimits,
+) -> Result<Vec<tempo::HoldPhase>, (u8, String)> {
+    let Some(configured) = &dto.holds else {
+        return Ok(Vec::new());
+    };
+    if configured.len() > dto.path.len() + 1 {
+        return Err(model_error("holds exceed the number of path knots"));
+    }
+    let holds = configured
+        .iter()
+        .map(|hold| {
+            let after_segment = hold
+                .after_segment
+                .as_deref()
+                .map(|value| {
+                    let parsed = value
+                        .parse::<u64>()
+                        .map_err(|_| model_error("hold segment must be a canonical u64 string"))?;
+                    if parsed.to_string() != value {
+                        return Err(model_error("hold segment must be a canonical u64 string"));
+                    }
+                    let index = usize::try_from(parsed)
+                        .map_err(|_| model_error("hold segment index is out of range"))?;
+                    if index >= dto.path.len() {
+                        return Err(model_error("hold segment index is out of range"));
+                    }
+                    Ok(index)
+                })
+                .transpose()?;
+            let duration_ticks = hold.duration_ticks.parse(limits).map_err(model_error)?;
+            if duration_ticks.numerator().sign() != num_bigint::Sign::Plus {
+                return Err(model_error("hold duration must be positive"));
+            }
+            let heading = Direction2::new(
+                hold.heading[0].parse(limits).map_err(model_error)?,
+                hold.heading[1].parse(limits).map_err(model_error)?,
+            )
+            .map_err(|error| model_error(format!("invalid hold heading: {error:?}")))?;
+            Ok(tempo::HoldPhase {
+                after_segment,
+                duration_ticks,
+                heading,
+            })
+        })
+        .collect::<Result<Vec<_>, (u8, String)>>()?;
+    let mut previous_slot = None;
+    for hold in &holds {
+        let slot = hold.after_segment.map_or(0, |index| index + 1);
+        if previous_slot.is_some_and(|previous| previous >= slot) {
+            return Err(model_error("holds must use unique increasing path knots"));
+        }
+        previous_slot = Some(slot);
+    }
+    Ok(holds)
+}
+
+fn movement_duration_request(
+    requested: DurationRequest,
+    fixed_holds: &Rational,
+    limits: NumericLimits,
+) -> Result<DurationRequest, (u8, String)> {
+    let remaining = |ticks: u64| {
+        Rational::from_integer(BigInt::from(ticks), limits)
+            .and_then(|total| total.checked_sub(fixed_holds, limits))
+            .map_err(|error| {
+                model_error(format!("hold duration exceeds numeric limits: {error:?}"))
+            })
+    };
+    match requested {
+        DurationRequest::ExactTicks { ticks } => {
+            let movement = remaining(ticks)?;
+            if movement.denominator() != &BigInt::from(1) {
+                return Err(model_error(
+                    "fixed hold durations must leave an integer movement duration for exact_ticks",
+                ));
+            }
+            let movement = u64::try_from(movement.numerator().clone())
+                .map_err(|_| model_error("fixed holds leave no positive movement duration"))?;
+            if movement == 0 {
+                return Err(model_error(
+                    "fixed holds leave no positive movement duration",
+                ));
+            }
+            Ok(DurationRequest::ExactTicks { ticks: movement })
+        }
+        DurationRequest::AnyCertifiedWithin { max_ticks } => {
+            let movement = floor_positive_ticks(&remaining(max_ticks)?)?;
+            if movement == 0 {
+                return Err(model_error(
+                    "fixed holds leave no positive movement duration",
+                ));
+            }
+            Ok(DurationRequest::AnyCertifiedWithin {
+                max_ticks: movement,
+            })
+        }
+        DurationRequest::AtLeast {
+            min_ticks,
+            max_ticks,
+        } => {
+            let movement_min = ceil_positive_ticks(&remaining(min_ticks)?)?.max(1);
+            let movement_max = floor_positive_ticks(&remaining(max_ticks)?)?;
+            if movement_max < movement_min {
+                return Err(model_error(
+                    "fixed holds do not fit the requested duration range",
+                ));
+            }
+            Ok(DurationRequest::AtLeast {
+                min_ticks: movement_min,
+                max_ticks: movement_max,
+            })
+        }
+    }
+}
+
+fn floor_positive_ticks(value: &Rational) -> Result<u64, (u8, String)> {
+    if value.numerator().sign() != num_bigint::Sign::Plus {
+        return Ok(0);
+    }
+    u64::try_from(value.numerator() / value.denominator())
+        .map_err(|_| model_error("movement duration is out of range"))
+}
+
+fn ceil_positive_ticks(value: &Rational) -> Result<u64, (u8, String)> {
+    if value.numerator().sign() != num_bigint::Sign::Plus {
+        return Ok(0);
+    }
+    let quotient = value.numerator() / value.denominator();
+    let remainder = value.numerator() % value.denominator();
+    let rounded = if remainder == BigInt::from(0) {
+        quotient
+    } else {
+        quotient + BigInt::from(1)
+    };
+    u64::try_from(rounded).map_err(|_| model_error("movement duration is out of range"))
+}
+
 fn validate_budget(budget: BudgetDto) -> Result<(), (u8, String)> {
     if [
         budget.arithmetic,
@@ -1010,6 +1216,7 @@ fn build_candidate(
         || candidate.seconds_per_tick.0 != request.seconds_per_tick.0
         || candidate.heading != request.heading
         || candidate.heading_laws != request.heading_laws
+        || candidate.holds != request.holds
         || candidate.path != request.path
     {
         return Err((5, "candidate identity does not match request".to_owned()));
@@ -1034,10 +1241,12 @@ fn build_candidate(
         .collect::<Result<Vec<_>, (u8, String)>>()?;
     let (path, heading, tick_scale) = build_geometry(request)?;
     let heading_laws = build_heading_laws(request, limits)?;
-    Ok(Trajectory::new_with_heading_laws(
+    let holds = build_holds(request, limits)?;
+    Ok(Trajectory::new_with_phases(
         path,
         heading,
         heading_laws,
+        holds,
         tick_scale,
         phases,
     ))

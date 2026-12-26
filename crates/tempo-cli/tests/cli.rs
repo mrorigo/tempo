@@ -430,6 +430,79 @@ fn cli_parameterize_verify_and_sample_affine_heading_laws() {
 }
 
 #[test]
+fn cli_parameterize_verify_and_sample_explicit_holds() {
+    let request_path = fixture_path("hold-request");
+    let candidate_path = fixture_path("hold-candidate");
+    let times_path = fixture_path("hold-times");
+    let mut request: serde_json::Value =
+        serde_json::from_str(request_json()).expect("parse request fixture");
+    request["timing"] = serde_json::json!({"mode": "any_within", "max_ticks": "20"});
+    request["holds"] = serde_json::json!([{
+        "after_segment": "0",
+        "duration_ticks": "3/1",
+        "heading": ["1/1", "0/1"]
+    }]);
+    fs::write(
+        &request_path,
+        serde_json::to_vec(&request).expect("serialize hold request"),
+    )
+    .expect("write hold request");
+
+    let parameterized = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("parameterize")
+        .arg(&request_path)
+        .output()
+        .expect("parameterize hold request");
+    assert!(
+        parameterized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&parameterized.stderr)
+    );
+    let output: serde_json::Value =
+        serde_json::from_slice(&parameterized.stdout).expect("parse parameterize output");
+    assert_eq!(output["duration_ticks"], "19/1");
+    assert_eq!(output["bounds"][1]["speed_squared"], "0/1");
+    fs::write(
+        &candidate_path,
+        serde_json::to_vec(&output["candidate"]).expect("serialize candidate"),
+    )
+    .expect("write candidate");
+
+    let verified = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("verify")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .output()
+        .expect("verify hold candidate");
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    fs::write(&times_path, r#"{"schema_version":1,"times":["17/1"]}"#)
+        .expect("write times fixture");
+    let sampled = Command::new(env!("CARGO_BIN_EXE_tempo"))
+        .arg("sample")
+        .arg(&request_path)
+        .arg(&candidate_path)
+        .arg(&times_path)
+        .output()
+        .expect("sample hold candidate");
+    assert!(
+        sampled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sampled.stderr)
+    );
+    let sampled_json: serde_json::Value =
+        serde_json::from_slice(&sampled.stdout).expect("parse sample output");
+    assert_eq!(sampled_json["samples"][0]["is_hold"], true);
+    assert_eq!(sampled_json["samples"][0]["position"][0], "10/1");
+    let _ = fs::remove_file(request_path);
+    let _ = fs::remove_file(candidate_path);
+    let _ = fs::remove_file(times_path);
+}
+
+#[test]
 fn parameterization_replays_byte_for_byte_for_the_same_request() {
     let request_path = fixture_path("replay-request");
     fs::write(&request_path, request_json()).expect("write replay request");

@@ -15,9 +15,9 @@ stage status and [docs/USER-GUIDE.md](docs/USER-GUIDE.md) for supported use.
 - `crates/tempo-cli` is a standard-library command line tool with version 1
   JSON support for `validate`, `length`, `parameterize`, `stop`, `verify`,
   `sample`, and `export`. Requests support holonomic translation with constant
-  or per-segment affine heading laws; planned stops and export remain limited
-  to constant heading. See the [user guide](docs/USER-GUIDE.md) for the schema
-  and current limits.
+  or per-segment affine heading laws and fixed holds at route knots; planned
+  stops remain constant-heading and export rejects holds or variable heading.
+  See the [user guide](docs/USER-GUIDE.md) for the schema and current limits.
 
 The core's initial numeric policy accepts rational numerator and denominator
 components up to 64 bits, normalized intermediate components up to 512 bits,
